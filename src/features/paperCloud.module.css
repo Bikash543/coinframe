@@ -1,0 +1,51 @@
+.sync,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sync {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sync span {
+  flex: 1 1 180px;
+}
+.sync button {
+  font-size: 12px;
+}
+.conflict {
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  color: var(--body);
+}
+.conflict p,
+.conflict span {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 0;
+}
+.conflict h3 {
+  font-size: 16px;
+  margin: 0;
+}
+.options {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+}
+.options > div {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  background: var(--soft);
+  border-radius: 8px;
+  align-content: start;
+}
+.options button {
+  font-size: 13px;
+}

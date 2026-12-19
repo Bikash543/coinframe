@@ -1,0 +1,427 @@
+import type { Candle } from "@/lib/market";
+
+export const startingCash = 10_000;
+export const leverages = Array.from({ length: 20 }, (_, i) => i + 1);
+export type Side = "Long" | "Short";
+export type Exits = { takeProfit?: number; stopLoss?: number };
+type Terms = Exits & { side: Side; margin: number; leverage: number };
+export type Order = Terms & { limit?: number };
+type Ticket = Terms & { id: string; symbol: string; asOf?: number };
+export type Pending = Ticket & { placed: number; limit: number };
+export type Position = Ticket & { entry: number; opened: number };
+const reasons = ["Manual", "Stop loss", "Take profit", "Liquidation"] as const;
+type Reason = (typeof reasons)[number];
+export type Closed = Position & {
+  exit: number;
+  profit: number;
+  closed: number;
+  liquidated: boolean;
+  reason?: Reason;
+};
+export type Account = { balance: number; positions: Position[]; pending: Pending[]; history: Closed[] };
+export const blank: Account = { balance: startingCash, positions: [], pending: [], history: [] };
+export type Quote = { symbol: string; price: number | null; asOf: number };
+
+function positive(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+export function usable(q: Quote, now: number): q is Quote & { price: number } {
+  return (
+    !!q.symbol && positive(q.price) && positive(q.asOf) && now >= q.asOf - 5000 && now - q.asOf <= 45_000
+  );
+}
+
+// Settled cash only changes at close. Both resting orders and open positions reserve margin.
+function reserved(a: Account) {
+  const sum = (cents: number, t: Ticket) => cents + Math.round(t.margin * 100);
+  return (a.positions.reduce(sum, 0) + a.pending.reduce(sum, 0)) / 100;
+}
+
+export function available(a: Account): number {
+  return Math.max(0, a.balance - reserved(a));
+}
+
+function termsError(t: Terms): string | null {
+  if (t.side !== "Long" && t.side !== "Short") return "Choose Buy or Sell.";
+  if (!positive(t.margin) || t.margin < 1 || Number(t.margin.toFixed(2)) !== t.margin)
+    return "Enter at least 1 USDT with up to two decimal places.";
+  if (!leverages.includes(t.leverage)) return "Choose whole-number leverage from 1× to 20×.";
+  return null;
+}
+
+function direction(side: Side) {
+  return side === "Long" ? 1 : -1;
+}
+
+function liquidation(t: Terms, entry: number) {
+  return entry - direction(t.side) * (entry / t.leverage);
+}
+
+function levelsError(
+  t: Terms,
+  entry: number,
+  current: number,
+  { takeProfit, stopLoss }: Exits,
+): string | null {
+  const d = direction(t.side);
+  if (takeProfit !== undefined) {
+    if (!positive(takeProfit)) return "Enter a positive take-profit price.";
+    if (d * (takeProfit - current) <= 0 || d * (takeProfit - entry) <= 0)
+      return (
+        "Set take profit " +
+        (d > 0 ? "above " : "below ") +
+        (d * (current - entry) > 0 ? "the current price." : "the entry price.")
+      );
+  }
+  if (stopLoss !== undefined) {
+    if (!positive(stopLoss)) return "Enter a positive stop-loss price.";
+    if (d * (stopLoss - current) >= 0)
+      return (
+        "Set stop loss " +
+        (d > 0 ? "below " : "above ") +
+        (current === entry ? "the entry price." : "the current price.")
+      );
+    if (d * (stopLoss - liquidation(t, entry)) <= 0)
+      return d > 0 ? "Set stop loss above liquidation." : "Set stop loss below liquidation.";
+  }
+  return null;
+}
+
+function validTicket(t: Ticket) {
+  return (
+    typeof t.id === "string" &&
+    !!t.id &&
+    typeof t.symbol === "string" &&
+    !!t.symbol &&
+    (t.asOf === undefined || positive(t.asOf)) &&
+    !termsError(t)
+  );
+}
+
+function validPosition(p: Position) {
+  const d = direction(p.side);
+  return (
+    validTicket(p) &&
+    positive(p.entry) &&
+    positive(p.opened) &&
+    (p.takeProfit === undefined || (positive(p.takeProfit) && d * (p.takeProfit - p.entry) > 0)) &&
+    (p.stopLoss === undefined ||
+      (positive(p.stopLoss) && d * (p.stopLoss - liquidation(p, p.entry)) > 0)) &&
+    (p.stopLoss === undefined || p.takeProfit === undefined || d * (p.takeProfit - p.stopLoss) > 0)
+  );
+}
+
+export function parseAccount(raw: string | null): Account | null {
+  if (!raw) return blank;
+  try {
+    const data = JSON.parse(raw);
+    // The original storage key held a single position. Keep the same IDs on each tab and reload.
+    const a: Account =
+      "position" in data && !("positions" in data) && !("pending" in data)
+        ? {
+            balance: data.balance,
+            positions: data.position === null ? [] : [{ ...data.position, id: "legacy-position" }],
+            pending: [],
+            history: data.history.map((t: Closed, i: number) => ({
+              ...t,
+              id: "legacy-history-" + i,
+              reason: t.liquidated ? "Liquidation" : "Manual",
+            })),
+          }
+        : data;
+    if (
+      !Number.isFinite(a.balance) ||
+      a.balance < 0 ||
+      !Array.isArray(a.positions) ||
+      !a.positions.every(validPosition) ||
+      !Array.isArray(a.pending) ||
+      !a.pending.every(
+        (t) => validTicket(t) && positive(t.limit) && positive(t.placed) && !pendingExitError(t, t),
+      ) ||
+      !Array.isArray(a.history) ||
+      !a.history.every(
+        (t) =>
+          validPosition(t) &&
+          positive(t.exit) &&
+          positive(t.closed) &&
+          Number.isFinite(t.profit) &&
+          typeof t.liquidated === "boolean" &&
+          (t.reason === undefined || reasons.includes(t.reason)),
+      ) ||
+      reserved(a) - a.balance > 1e-8
+    )
+      return null;
+    const ids = [...a.positions, ...a.pending, ...a.history].map((t) => t.id);
+    return new Set(ids).size === ids.length ? a : null;
+  } catch {
+    // Let the user explicitly reset an unreadable account.
+    return null;
+  }
+}
+
+function crosses(side: Side, price: number, limit: number) {
+  return side === "Long" ? price <= limit : price >= limit;
+}
+
+export function expectedEntry({ side, limit }: Order, market: number): number {
+  return limit !== undefined && !crosses(side, market, limit) ? limit : market;
+}
+
+export function orderError(a: Account, q: Quote, now: number, order: Order): string | null {
+  if (!usable(q, now)) return "Wait for a fresh market price.";
+  const error = termsError(order);
+  if (error) return error;
+  if (order.margin - available(a) > 1e-8) return "Margin exceeds the available balance.";
+  const { limit } = order;
+  if (limit !== undefined && !positive(limit)) return "Enter a positive limit price.";
+  const entry = expectedEntry(order, q.price);
+  return levelsError(order, entry, entry, order);
+}
+
+function terms(t: Terms, { takeProfit, stopLoss }: Exits = t): Terms {
+  const { side, leverage, margin } = t;
+  return {
+    side,
+    leverage,
+    margin,
+    ...(takeProfit !== undefined && { takeProfit }),
+    ...(stopLoss !== undefined && { stopLoss }),
+  };
+}
+
+function fill(ticket: Ticket, q: Quote & { price: number }, now: number): Position {
+  return { ...terms(ticket), id: ticket.id, symbol: q.symbol, asOf: q.asOf, entry: q.price, opened: now };
+}
+
+export function placeOrder(a: Account, q: Quote, now: number, order: Order): Account {
+  if (!usable(q, now) || orderError(a, q, now, order)) return a;
+  const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const ticket = { ...terms(order), id, symbol: q.symbol, asOf: q.asOf };
+  if (order.limit !== undefined && !crosses(order.side, q.price, order.limit)) {
+    const pending = { ...ticket, placed: now, limit: order.limit };
+    return { ...a, pending: [pending, ...a.pending] };
+  }
+  return { ...a, positions: [fill(ticket, q, now), ...a.positions] };
+}
+
+export function openPosition(
+  a: Account,
+  q: Quote,
+  now: number,
+  margin: number,
+  leverage: number,
+  side: Side,
+) {
+  return placeOrder(a, q, now, { side, margin, leverage });
+}
+
+export function cancelOrder(a: Account, id: string): Account {
+  const pending = a.pending.filter((t) => t.id !== id);
+  return pending.length === a.pending.length ? a : { ...a, pending };
+}
+
+export function pendingExitError(p: Pending, exits: Exits): string | null {
+  return levelsError(p, p.limit, p.limit, exits);
+}
+
+export function updatePendingExits(a: Account, id: string, exits: Exits): Account {
+  const p = a.pending.find((t) => t.id === id);
+  if (!p || pendingExitError(p, exits)) return a;
+  if (p.takeProfit === exits.takeProfit && p.stopLoss === exits.stopLoss) return a;
+  const updated = { ...p };
+  for (const key of ["stopLoss", "takeProfit"] as const) {
+    if (exits[key] === undefined) delete updated[key];
+    else updated[key] = exits[key];
+  }
+  return { ...a, pending: a.pending.map((t) => (t.id === id ? updated : t)) };
+}
+
+function matches(t: Ticket, q: Quote) {
+  return t.symbol === q.symbol && q.asOf >= (t.asOf ?? 0);
+}
+
+type ExitBasis = Pick<Position, "side" | "margin" | "leverage" | "entry">;
+
+function exitResult(p: ExitBasis, price: number) {
+  const limit = liquidation(p, p.entry);
+  const liquidated = direction(p.side) * (price - limit) <= 0;
+  const move = p.side === "Long" ? price - p.entry : p.entry - price;
+  const profit = liquidated ? -p.margin : Math.max(-p.margin, p.margin * p.leverage * (move / p.entry));
+  return { profit, liquidated, exit: liquidated ? limit : price };
+}
+
+export function estimateExit(order: ExitBasis, price: number) {
+  if (termsError(order) || !positive(order.entry) || !positive(price)) return null;
+  const { profit, liquidated } = exitResult(order, price);
+  if (!Number.isFinite(profit)) return null;
+  return { profit, roi: profit / order.margin, liquidated };
+}
+
+export function mark(p: Position, q: Quote, now: number) {
+  if (!matches(p, q) || !usable(q, now)) return null;
+  return exitResult(p, q.price);
+}
+
+function trigger(p: Position, result: NonNullable<ReturnType<typeof mark>>): Reason | null {
+  if (result.liquidated) return "Liquidation";
+  const d = direction(p.side);
+  if (p.stopLoss !== undefined && d * (result.exit - p.stopLoss) <= 0) return "Stop loss";
+  if (p.takeProfit !== undefined && d * (result.exit - p.takeProfit) >= 0) return "Take profit";
+  return null;
+}
+
+export function exitError(p: Position, q: Quote, now: number, exits: Exits): string | null {
+  const result = mark(p, q, now);
+  if (!result) return "Wait for a fresh price for this market.";
+  if (trigger(p, result)) return "This position has already reached an exit price.";
+  return levelsError(p, p.entry, result.exit, exits);
+}
+
+export function updateExits(a: Account, id: string, q: Quote, now: number, exits: Exits): Account {
+  const p = a.positions.find((t) => t.id === id);
+  if (!p || exitError(p, q, now, exits)) return a;
+  if (p.takeProfit === exits.takeProfit && p.stopLoss === exits.stopLoss) return a;
+  const updated = {
+    ...terms(p, exits),
+    id,
+    symbol: p.symbol,
+    asOf: q.asOf,
+    entry: p.entry,
+    opened: p.opened,
+  };
+  return { ...a, positions: a.positions.map((t) => (t.id === id ? updated : t)) };
+}
+
+// Settle every eligible position in one pass. A manual close only affects the requested ID.
+function settle(a: Account, q: Quote, now: number, manualId?: string): Account {
+  const closed: Closed[] = [];
+  let balance = a.balance;
+  const positions = a.positions.filter((p) => {
+    if (manualId !== undefined && manualId !== p.id) return true;
+    const result = mark(p, q, now);
+    if (!result) return true;
+    const reason = trigger(p, result) ?? (manualId !== undefined ? "Manual" : null);
+    if (!reason) return true;
+    closed.push({ ...p, ...result, reason, closed: now });
+    balance += result.profit;
+    return false;
+  });
+  if (!closed.length) return a;
+  return {
+    ...a,
+    balance: Math.max(0, balance),
+    positions,
+    history: [...closed, ...a.history].slice(0, 100),
+  };
+}
+
+export function closePosition(a: Account, id: string, q: Quote, now: number): Account {
+  return settle(a, q, now, id);
+}
+
+export function processQuote(a: Account, q: Quote, now: number): Account {
+  if (!usable(q, now)) return a;
+  const fills: Position[] = [];
+  const pending = a.pending.filter((t) => {
+    if (!matches(t, q) || !crosses(t.side, q.price, t.limit)) return true;
+    fills.push(fill(t, q, now));
+    return false;
+  });
+  // A gap can cross both an entry limit and its stop. Check the new fills on this same tick.
+  const filled = fills.length ? { ...a, pending, positions: [...fills, ...a.positions] } : a;
+  return settle(filled, q, now);
+}
+
+export type Settings = { mode: "sma" | "breakout"; fast: number; slow: number; fee: number };
+type Trade = { entry: number; exit: number; from: number; to: number; profit: number; final: boolean };
+
+export function runTest(bars: Candle[], minutes: number, settings: Settings, now: number) {
+  const { fast, slow, mode, fee } = settings;
+  if (
+    !Number.isInteger(fast) ||
+    !Number.isInteger(slow) ||
+    fast < 2 ||
+    slow <= fast ||
+    slow > 500 ||
+    !Number.isFinite(fee) ||
+    fee < 0 ||
+    fee > 5
+  )
+    throw Error("Use periods from 2 to 500, fast below slow, and a fee from 0 to 5%.");
+  const duration = minutes * 60;
+  const data = bars.filter((b) => b.time + duration <= now / 1000);
+  if (data.length < slow + 2)
+    throw Error("Need at least " + (slow + 2) + " closed candles. Try shorter periods.");
+  if (
+    data.some(
+      (b, i) =>
+        ![b.time, b.open, b.high, b.low, b.close].every(positive) ||
+        b.high < Math.max(b.open, b.close) ||
+        b.low > Math.min(b.open, b.close) ||
+        (i && b.time <= data[i - 1].time),
+    )
+  )
+    throw Error("The candle history is incomplete or out of order. Reload the market.");
+  const trades: Trade[] = [];
+  const curve: number[] = [startingCash];
+  let cash = startingCash;
+  let held: { entry: number; from: number; units: number } | null = null;
+  let high = cash;
+  let drawdown = 0;
+  const rate = fee / 100;
+  function sell(position: NonNullable<typeof held>, exit: number, time: number, final: boolean) {
+    const amount = position.units * exit * (1 - rate);
+    trades.push({
+      entry: position.entry,
+      exit,
+      from: position.from,
+      to: time,
+      profit: amount - cash,
+      final,
+    });
+    cash = amount;
+  }
+  function mean(end: number, length: number) {
+    return data.slice(end - length, end).reduce((n, b) => n + b.close, 0) / length;
+  }
+  // The signal sees only candles through i-1. Its fill is at candle i's open.
+  for (let i = slow + 1; i < data.length; i++) {
+    const b = data[i];
+    const signal = data[i - 1].close;
+    let enter: boolean;
+    let leave: boolean;
+    if (mode === "sma") {
+      const delta = mean(i, fast) - mean(i, slow);
+      const previous = mean(i - 1, fast) - mean(i - 1, slow);
+      enter = previous <= 0 && delta > 0;
+      leave = previous >= 0 && delta < 0;
+    } else {
+      enter = signal > Math.max(...data.slice(i - 1 - slow, i - 1).map((c) => c.high));
+      leave = signal < Math.min(...data.slice(i - 1 - fast, i - 1).map((c) => c.low));
+    }
+    if (!held && enter) {
+      held = { from: b.time, entry: b.open, units: cash / (b.open * (1 + rate)) };
+    } else if (held && leave) {
+      sell(held, b.open, b.time, false);
+      held = null;
+    }
+    if (held && i === data.length - 1) {
+      sell(held, b.close, b.time + duration, true);
+      held = null;
+    }
+    const equity = held ? held.units * b.close : cash;
+    curve.push(equity);
+    high = Math.max(high, equity);
+    drawdown = Math.max(drawdown, (high - equity) / high);
+  }
+  return {
+    trades,
+    curve,
+    cash,
+    drawdown,
+    count: data.length,
+    start: data[0].time,
+    end: data[data.length - 1].time + duration,
+  };
+}

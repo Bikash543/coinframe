@@ -1,0 +1,11 @@
+.env*
+.git
+.next
+.qa
+node_modules
+history/*.csv
+history/*.tmp
+supabase/
+tests/
+*.tsbuildinfo
+*.log

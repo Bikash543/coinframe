@@ -1,0 +1,10 @@
+[build]
+  command = "npm run release:check && npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "24"
+  NEXT_TELEMETRY_DISABLED = "1"
+
+# The automatic Next.js adapter reads the traced history files from next.config.ts.
+# Do not route API requests or Server Actions to an SPA fallback.

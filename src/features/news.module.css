@@ -1,0 +1,242 @@
+.controls {
+  gap: 12px;
+  padding-bottom: 12px;
+}
+.categories {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+.categories button,
+.badge {
+  --tone: var(--muted);
+  --tint: var(--soft);
+  color: var(--tone);
+  font-weight: 580;
+  display: inline-flex;
+  align-items: center;
+}
+.categories button[data-tone="All events"],
+.categories button[data-tone="All news"] {
+  --tone: var(--blue);
+  --tint: var(--accent-soft, #eaf3ff);
+}
+.categories button[data-tone="Bullish"],
+.badge[data-tone="Bullish"] {
+  --tone: var(--green);
+  --tint: var(--gain-soft, #e4f7ef);
+}
+.categories button[data-tone="Bearish"],
+.badge[data-tone="Bearish"] {
+  --tone: var(--red);
+  --tint: var(--loss-soft, #feebed);
+}
+.categories button {
+  padding: 0 11px;
+  gap: 7px;
+  min-height: 36px;
+  white-space: nowrap;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--body);
+  justify-content: center;
+}
+.categories button svg {
+  color: var(--tone);
+}
+.categories button[aria-pressed="true"],
+.categories button:hover {
+  background: var(--tint);
+  color: var(--tone);
+  border-color: color-mix(in srgb, var(--tone) 35%, transparent);
+}
+.categories button span {
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 11px;
+  min-width: 20px;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.categories button[aria-pressed="true"] span {
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  color: inherit;
+}
+.meta {
+  flex-wrap: wrap;
+}
+.badge {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--tint);
+  font-size: 11px;
+  font-weight: 620;
+  margin-right: 3px;
+}
+.explanation {
+  margin: 0;
+  padding: 0 19px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 950px) {
+  .categories {
+    width: 100%;
+  }
+  .controls :global(.input-search) {
+    flex: 1;
+    min-width: 135px;
+  }
+}
+@media (max-width: 730px) {
+  .categories button {
+    flex: 1;
+    gap: 5px;
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .explanation {
+    padding: 0 13px 12px;
+  }
+}
+@media (max-width: 460px) {
+  .categories button svg {
+    display: none;
+  }
+  .categories {
+    gap: 5px;
+  }
+  .categories button {
+    font-size: 12px;
+    padding: 0 3px;
+    gap: 4px;
+  }
+  .controls select {
+    max-width: 45%;
+  }
+  .meta {
+    gap: 5px;
+  }
+}
+@media (max-width: 359px) {
+  .categories button span {
+    font-size: 10px;
+    min-width: 14px;
+    padding: 2px;
+  }
+  .categories button {
+    font-size: 11px;
+  }
+  .controls :global(.input-search) {
+    min-width: 100px;
+  }
+}
+.details {
+  flex: 1;
+  min-width: 0;
+}
+.scenarios {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 10px;
+}
+.scenario {
+  color: var(--body);
+  font-size: 12.5px;
+  line-height: 1.55;
+  border-left: 2px solid color-mix(in srgb, var(--green) 50%, transparent);
+  padding: 0 8px 0 12px;
+}
+.scenario[data-tone="Bearish"] {
+  border-color: color-mix(in srgb, var(--red) 55%, transparent);
+}
+.scenario .badge {
+  margin-right: 7px;
+}
+@media (max-width: 900px) {
+  .scenarios {
+    grid-auto-flow: row;
+    gap: 9px;
+  }
+  .scenario {
+    padding: 0 0 0 9px;
+  }
+  :global(.event):has(.scenarios) {
+    align-items: flex-start;
+  }
+}
+@media (max-width: 550px) {
+  :global(.event):has(.scenarios) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .details:has(.scenarios) {
+    display: contents;
+  }
+  .details :global(.story-meta) {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+    margin: 0;
+  }
+  .details:has(.scenarios) strong,
+  .scenarios {
+    grid-column: 1/-1;
+  }
+  .scenarios {
+    margin: 0;
+  }
+  :global(.event):has(.scenarios) > svg {
+    grid-column: 3;
+    grid-row: 1;
+    align-self: center;
+  }
+}
+.history,
+.split,
+.track {
+  display: flex;
+  align-items: center;
+}
+.history {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.split {
+  flex: 1 1 285px;
+  max-width: 365px;
+  gap: 9px;
+  font-weight: 620;
+}
+.track {
+  flex: 1;
+  height: 5px;
+  border-radius: 6px;
+  overflow: hidden;
+  justify-content: space-between;
+  background: var(--line);
+}
+.track span {
+  height: 100%;
+  background: var(--green);
+}
+.track span + span {
+  background: var(--red);
+}
+@media (max-width: 550px) {
+  .history {
+    grid-column: 1/-1;
+    margin-top: 0;
+  }
+  .split {
+    max-width: none;
+  }
+}

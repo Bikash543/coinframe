@@ -1,0 +1,192 @@
+/* The dashboard and its dialogs share a single dark palette. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #eef4fd;
+  --body: #cad6e7;
+  --muted: #a0b0c6;
+  --blue: #80baff;
+  --green: #42d7aa;
+  --red: #ff8493;
+  --amber: #f4c16c;
+  --line: #27364a;
+  --surface: #131d2b;
+  --soft: #1d2a3c;
+  --field: #0e1725;
+  --outline: #394c64;
+  --hover: #1b2a3f;
+  --accent-soft: #193457;
+  --gain-soft: #113a36;
+  --loss-soft: #432631;
+  --amber-soft: #3d3221;
+
+  background: #0b121e;
+  color: var(--ink);
+  scrollbar-color: #485d77 transparent;
+
+  .rail,
+  .topbar,
+  .panel,
+  .popup {
+    background: var(--surface);
+  }
+  .brand,
+  .asset-label {
+    color: var(--ink);
+  }
+  .nav-item,
+  .filter-grid,
+  .feed-filter,
+  .pair-picker strong span,
+  .guide p {
+    color: var(--body);
+  }
+  .nav-label,
+  .nav-item svg,
+  .asset-label small,
+  .asset-name small,
+  .asset-change small,
+  .pair-picker svg,
+  .intervals button,
+  .tabs button,
+  .icon-button,
+  .ohlc,
+  .insight-label small,
+  .condition dt,
+  .condition p,
+  footer {
+    color: var(--muted);
+  }
+  .count,
+  .avatar,
+  .command kbd {
+    background: var(--soft);
+    color: var(--body);
+    border-color: var(--outline);
+  }
+  .nav-item:hover,
+  .mover:hover,
+  .story:hover,
+  .results button:hover,
+  .intervals button:hover,
+  .tabs button:hover,
+  .icon-button:hover,
+  .table-scroll tr:hover td {
+    background: var(--hover);
+  }
+  .icon-button:hover {
+    color: var(--ink);
+  }
+  .nav-item[aria-current="page"],
+  .nav-item[aria-current="page"] svg,
+  .intervals button[aria-pressed="true"],
+  .tabs button[aria-pressed="true"],
+  .date-block {
+    color: var(--blue);
+    background: var(--accent-soft);
+  }
+  .command,
+  .input-search,
+  .seg {
+    color: var(--muted);
+    background: var(--field);
+  }
+  .control,
+  .feed-filter select,
+  .filter-grid select {
+    background: var(--soft);
+    color: var(--body);
+  }
+  .command,
+  .input-search,
+  .control,
+  .feed-filter select,
+  .filter-grid select {
+    border-color: var(--outline);
+  }
+  .command:hover,
+  .control:hover,
+  .filter-grid select:hover,
+  .feed-filter select:hover {
+    border-color: #647c99;
+  }
+  .input-search:focus-within {
+    border-color: var(--blue);
+  }
+  .input-search input::placeholder {
+    color: var(--muted);
+  }
+  .link:hover,
+  .panel-more:hover {
+    color: #b5d8ff;
+  }
+  .connection.live,
+  .spark.positive {
+    color: var(--green);
+  }
+  .spark.negative {
+    color: var(--red);
+  }
+  .connection.delayed {
+    color: var(--amber);
+  }
+  .positive.badge,
+  .outcome.positive {
+    color: var(--green);
+    background: var(--gain-soft);
+  }
+  .negative.badge,
+  .outcome.negative {
+    color: var(--red);
+    background: var(--loss-soft);
+  }
+  .outcome.pending,
+  .offline-note {
+    color: var(--amber);
+    background: var(--amber-soft);
+    border-color: #66502c;
+  }
+  .asset-card:hover {
+    background: #172436;
+    border-color: #40648c;
+  }
+  img.coin {
+    box-shadow: 0 0 0 1px #ffffff21;
+  }
+  .seg [aria-pressed="true"] {
+    color: var(--ink);
+    background: #263951;
+    border-color: var(--outline);
+  }
+  .story-meta,
+  .table-scroll th {
+    color: #b2c5dc;
+  }
+  .table-scroll th,
+  .table-scroll th:first-child {
+    background: var(--soft);
+  }
+  .table-scroll td:first-child {
+    background: var(--surface);
+  }
+  .table-scroll tr:hover td:first-child {
+    background: var(--hover);
+  }
+  .panel-more,
+  .story,
+  .guide details,
+  .table-scroll :is(td, th) {
+    border-color: var(--line);
+  }
+  .popup {
+    border-color: var(--outline);
+    box-shadow: 0 24px 90px #0006;
+  }
+  .popup::backdrop {
+    background: #02071599;
+  }
+  @media (max-width: 730px) {
+    .command {
+      background: transparent;
+    }
+  }
+}

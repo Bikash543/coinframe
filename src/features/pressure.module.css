@@ -1,0 +1,49 @@
+.metrics {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  margin-top: 16px;
+  padding: 15px 0 3px;
+  border-top: 1px solid var(--line);
+  gap: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.metrics b {
+  display: block;
+  font-size: 16px;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+  margin-top: 3px;
+}
+.metrics b:not([class]) {
+  color: var(--ink);
+}
+.details {
+  border-top: 1px solid var(--line);
+}
+.details summary {
+  cursor: pointer;
+  padding: 16px 19px;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 560;
+}
+@media (max-width: 700px) {
+  .metrics {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .metrics div:first-child:nth-last-child(3) {
+    grid-column: 1/-1;
+  }
+  .metrics b {
+    font-size: 14px;
+  }
+  .details summary {
+    padding: 14px 13px;
+  }
+}

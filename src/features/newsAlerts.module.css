@@ -1,0 +1,113 @@
+.region {
+  position: fixed;
+  z-index: 90;
+  bottom: calc(20px + var(--dock, env(safe-area-inset-bottom)));
+  right: calc(20px + env(safe-area-inset-right));
+  width: min(350px, calc(100vw - 40px));
+  pointer-events: none;
+}
+.toast {
+  --tone: var(--green);
+  --tint: var(--gain-soft, #e4f7ef);
+  pointer-events: auto;
+  position: relative;
+  background: var(--surface, white);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--tone);
+  box-shadow:
+    0 6px 24px #081f3c1a,
+    0 2px 6px #081f3c0d;
+  border-radius: 12px;
+}
+.toast[data-tone="Bearish"] {
+  --tone: var(--red);
+  --tint: var(--loss-soft, #feebed);
+}
+.toast a {
+  display: block;
+  border-radius: inherit;
+  padding: 13px 14px 14px;
+}
+.toast a:hover strong {
+  color: var(--blue);
+}
+.meta {
+  display: flex;
+  align-items: center;
+  padding-right: 28px;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 520;
+}
+.meta svg {
+  flex: none;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tone);
+  background: var(--tint);
+  font-weight: 630;
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  margin-right: 5px;
+}
+.publisher {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toast strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  margin-top: 8px;
+  line-height: 1.45;
+  font-size: 13px;
+  font-weight: 600;
+}
+.toast button {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  color: var(--muted);
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+}
+.toast button:hover {
+  color: var(--ink);
+  background: var(--soft);
+}
+@media (max-width: 520px) {
+  .region {
+    bottom: calc(12px + var(--dock, env(safe-area-inset-bottom)));
+    right: calc(12px + env(safe-area-inset-right));
+    width: min(350px, calc(100vw - 24px));
+  }
+  .toast button {
+    width: 40px;
+    height: 40px;
+    top: 3px;
+    right: 3px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toast {
+    animation: arrive 180ms ease-out;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}

@@ -1,0 +1,56 @@
+.accessButtons,
+.choices {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+:global(.profile).guest {
+  display: none;
+}
+.prompt {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 345px;
+  padding: 36px 18px;
+  gap: 14px;
+  text-align: center;
+}
+.prompt h2 {
+  font-size: clamp(18px, 2vw, 22px);
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.prompt p {
+  max-width: 390px;
+  color: var(--muted);
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.choices {
+  margin-top: 8px;
+  gap: 12px;
+}
+.choices button {
+  min-width: 100px;
+  justify-content: center;
+}
+.lock {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  color: var(--blue);
+  background: var(--accent-soft, #edf5ff);
+  border-radius: 15px;
+  margin-bottom: 6px;
+}
+@media (max-width: 950px) {
+  .accessButtons {
+    display: none;
+  }
+  :global(.profile).guest {
+    display: flex;
+  }
+}
