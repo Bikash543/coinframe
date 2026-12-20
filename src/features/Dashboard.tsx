@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useEffectEvent,
   useRef,
   useState,
@@ -44,26 +45,29 @@ import {
 } from "lucide-react";
 import { motion, MotionConfig } from "motion/react";
 import { navigation, sections, requiresLogin } from "@/lib/sections";
+import type { Period as DerivativePeriod } from "@/lib/derivativeBias";
 import { useMarket } from "@/lib/useMarket";
 import { SYMBOLS, TRACKED, venue, type Ticker } from "@/lib/market";
 import { clock } from "@/lib/format";
 import { AccountPanel, useWatchlist } from "./WatchAccount";
-import { MarketBias } from "./SentimentPanel";
+import OverviewConditions from "./OverviewConditions";
 import ThemeSwitch from "./ThemeSwitch";
 import { Cards, MarketTable, Movers } from "./Markets";
 import MarketSearch from "./MarketSearch";
+import MarketPreferences from "./MarketPreferences";
+import { freshQuotes, isFreshQuote } from "./marketTiles";
 import Brand from "./Brand";
 import PriceAlerts from "./PriceAlerts";
 import { readDisplay, saveDisplay, marketFromLocation } from "./displaySettings";
 import { NewsPreview, Unusual, Whales } from "./Intelligence";
 import NewsAlerts from "./NewsAlerts";
 import Signal, { MarketHeader } from "./Signal";
-import SignalScan from "./SignalScan";
 import MarketChart from "./MarketChart";
 import gate from "./access.module.css";
 
 const MarketHeatmap = dynamic(() => import("./MarketHeatmap"));
 const Compare = dynamic(() => import("./Compare"));
+const DerivativeOverview = dynamic(() => import("./DerivativeOverview"));
 const Derivatives = dynamic(() => import("./Derivatives"));
 const OrderFlow = dynamic(() => import("./OrderFlow"));
 
@@ -87,8 +91,16 @@ const icons = [
   Newspaper,
   CalendarDays,
 ];
-type Modal = "compare" | "search" | "settings" | "menu" | "login" | "signup" | null;
-function ModalBox({ close, title, children }: { close: () => void; title: string; children: ReactNode }) {
+type Modal = "watch" | "compare" | "search" | "settings" | "menu" | "login" | "signup" | null;
+function ModalBox({
+  close,
+  title,
+  children,
+}: {
+  close: () => void;
+  title: string;
+  children: ReactNode;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = dialog.current!;
@@ -139,6 +151,8 @@ export default function Dashboard({ children }: { children: ReactNode }) {
   const [symbol, setSymbol] = useState("BTC");
   const activity = route === "whale-tracker" || route === "unusual-activity";
   const [interval, setIntervalMinutes] = useState(60);
+  const [derivativePeriod, setDerivativePeriod] = useState<DerivativePeriod>(60);
+  const [signalMinutes, setSignalMinutes] = useState<5 | 15 | 60>(5);
   const [modal, setModal] = useState<Modal>(null);
   const [compared, setCompared] = useState(["BTC", "ETH", "SOL"]);
   const [alertCount, setAlertCount] = useState(0);
@@ -194,7 +208,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
     const close = window.setTimeout(() => setModal(null), 0);
     return () => window.clearTimeout(close);
   }, [authModal, owner]);
-  const { tickers, trades, largeTrades, loading, status, candles, lagMs, retry } = useMarket(
+  const { tickers, trades, largeTrades, loading, status, marketLive, candles, lagMs, retry } = useMarket(
     activity ? TRACKED[0] : symbol,
     interval,
     overview || (route === "paper-trading" && !!owner),
@@ -239,7 +253,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
   const openSearch = useCallback(() => {
     setModal("search");
   }, [setModal]);
-  const inspectMatch = useCallback(
+  const inspectMarket = useCallback(
     (coin: string) => {
       setSymbol(coin);
       requestAnimationFrame(() =>
@@ -255,9 +269,11 @@ export default function Dashboard({ children }: { children: ReactNode }) {
     },
     [router, setIntervalMinutes],
   );
-  const quote = tickers.find((t) => t.symbol === symbol);
+  const currentQuote = tickers.find((t) => t.symbol === symbol);
+  const quote = isFreshQuote(currentQuote, now) ? currentQuote : undefined;
   // Refresh 500-coin rankings independently of the active chart and demo quotes.
   const [rows, setRows] = useState<Ticker[]>([]);
+  const fresh = useMemo(() => (overview ? freshQuotes(rows, now) : []), [overview, rows, now]);
   const refreshRows = useEffectEvent(() => setRows(tickers));
   useEffect(() => {
     if (!overview && !["watchlist", "compare", "heatmap"].includes(route)) return;
@@ -276,6 +292,10 @@ export default function Dashboard({ children }: { children: ReactNode }) {
     onSymbol: select,
     quotes,
   };
+  function followSignal(destination: string) {
+    if (route === "signal" && ["paper-trading", "overview", "strategy-tester"].includes(destination))
+      setIntervalMinutes(signalMinutes);
+  }
   const nav = (
     <nav aria-label="Dashboard sections">
       {navigation.map((group) => (
@@ -293,6 +313,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                 aria-current={route === page.slug ? "page" : undefined}
                 scroll={page.slug !== "signal"}
                 onNavigate={() => {
+                  followSignal(page.slug);
                   setModal(null);
                   if (route === page.slug) window.scrollTo({ top: 0, left: 0, behavior: "instant" });
                 }}
@@ -310,8 +331,14 @@ export default function Dashboard({ children }: { children: ReactNode }) {
       ))}
     </nav>
   );
-  const statusLabels = { live: "Live", delayed: "Delayed", connecting: "Connecting", offline: "Offline" };
+  const statusLabels = {
+    live: "Live",
+    delayed: "Delayed",
+    connecting: "Connecting",
+    offline: "Offline",
+  };
   const chartProps = {
+    now,
     owner,
     symbol,
     interval,
@@ -326,11 +353,13 @@ export default function Dashboard({ children }: { children: ReactNode }) {
   };
   const table = (
     <MarketTable
+      now={now}
       key={route}
       mode={overview ? "" : route}
       tickers={rows}
       select={select}
       stars={watchlist}
+      addMarket={() => setModal("watch")}
       toggle={toggle}
     />
   );
@@ -340,7 +369,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
       <a className="skip-main" href="#main">
         Skip to content
       </a>
-      <div className="shell" data-compact={compact}>
+      <div className="shell" data-compact={compact} data-page={route}>
         <nav className="mobile-dock" aria-label="Quick access">
           {(
             [
@@ -350,7 +379,12 @@ export default function Dashboard({ children }: { children: ReactNode }) {
               ["paper-trading", "Trade", ArrowLeftRight],
             ] as const
           ).map(([slug, label, Icon]) => (
-            <Link key={String(slug)} href={"/" + slug} aria-current={route === slug ? "page" : undefined}>
+            <Link
+              key={String(slug)}
+              href={"/" + slug}
+              onNavigate={() => followSignal(slug)}
+              aria-current={route === slug ? "page" : undefined}
+            >
               <Icon size={19} />
               {String(label)}
             </Link>
@@ -364,10 +398,6 @@ export default function Dashboard({ children }: { children: ReactNode }) {
           <Brand />
           {nav}
           <div className="rail-base">
-            <Link href="/" className="nav-item" aria-label="Coinframe home" title="Coinframe home">
-              <Home size={18} />
-              <span className="nav-text">Coinframe home</span>
-            </Link>
             <button
               className="nav-item"
               title="Settings"
@@ -430,7 +460,9 @@ export default function Dashboard({ children }: { children: ReactNode }) {
               >
                 <i />
                 {statusLabels[status]}
-                {visibleLag && lagMs !== null && status === "live" && <span>{Math.round(lagMs)} ms</span>}
+                {visibleLag && lagMs !== null && status === "live" && (
+                  <span>{Math.round(lagMs)} ms</span>
+                )}
               </button>
               <button
                 className="icon-button alert-toggle"
@@ -477,14 +509,18 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                   </span>
                 )}
                 {(overview || research || ["signal", "watchlist", "journal"].includes(route)) && (
-                  <Link href="/paper-trading" className="primary">
+                  <Link
+                    href="/paper-trading"
+                    className="primary"
+                    onNavigate={() => followSignal("paper-trading")}
+                  >
                     <ArrowLeftRight size={15} />
                     Paper trade
                   </Link>
                 )}
               </div>
             </div>
-            {detail && !overview && <p className="intro">{detail.description}</p>}
+
             {status === "offline" && route !== "strategy-tester" && (
               <div className="offline-note">
                 Live quotes unavailable. Any visible prices may be out of date.
@@ -500,11 +536,11 @@ export default function Dashboard({ children }: { children: ReactNode }) {
             )}
             {overview && (
               <>
-                <MarketBias tickers={rows} now={now} />
-                <Cards tickers={rows} select={select} symbol={symbol} />
+                <Cards tickers={fresh} select={select} symbol={symbol} />
+                <OverviewConditions symbol={symbol} tickers={fresh} now={now} live={marketLive} />
                 <div className="market-grid">
                   <MarketChart {...chartProps} />
-                  <Movers tickers={rows} select={select} />
+                  <Movers tickers={fresh} select={select} />
                 </div>
                 <div className="market-grid lower">
                   {table}
@@ -514,10 +550,17 @@ export default function Dashboard({ children }: { children: ReactNode }) {
             )}
             {route === "watchlist" && table}
             {route === "heatmap" && (
-              <MarketHeatmap tickers={rows} stars={watchlist} select={select} now={now} status={status} />
+              <MarketHeatmap
+                tickers={rows}
+                stars={watchlist}
+                select={select}
+                now={now}
+                status={status}
+              />
             )}
             {route === "compare" && (
               <Compare
+                now={now}
                 markets={compared}
                 tickers={rows}
                 select={select}
@@ -527,14 +570,24 @@ export default function Dashboard({ children }: { children: ReactNode }) {
             )}
 
             {route === "signal" && (
-              <>
-                <SignalScan symbol={symbol} onChoose={inspectMatch} />
-                <Signal
-                  {...{ symbol, quote, openSearch, toggle }}
-                  starred={watchlist.includes(symbol)}
-                  view={viewChart}
-                />
-              </>
+              <Signal
+                onTest={() => followSignal("strategy-tester")}
+                minutes={signalMinutes}
+                onInterval={setSignalMinutes}
+                watchlist={watchlist}
+                onChoose={inspectMarket}
+                {...{ symbol, quote, openSearch, toggle }}
+                starred={watchlist.includes(symbol)}
+                view={viewChart}
+              />
+            )}
+            {route === "derivatives" && (
+              <DerivativeOverview
+                now={now}
+                onChoose={inspectMarket}
+                period={derivativePeriod}
+                setPeriod={setDerivativePeriod}
+              />
             )}
             {research && (
               <MarketHeader
@@ -543,7 +596,15 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                 page={route}
               />
             )}
-            {route === "derivatives" && <Derivatives key={symbol} symbol={symbol} now={now} />}
+            {route === "derivatives" && (
+              <Derivatives
+                key={symbol}
+                symbol={symbol}
+                now={now}
+                period={derivativePeriod}
+                setPeriod={setDerivativePeriod}
+              />
+            )}
             {route === "order-flow" && (
               <OrderFlow key={symbol} symbol={symbol} trades={trades} now={now} />
             )}
@@ -591,6 +652,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                 key={"strategy:" + owner}
                 owner={owner}
                 premium={account.premium}
+                initialMinutes={interval}
                 initialSymbol={symbol}
               />
             )}
@@ -629,15 +691,17 @@ export default function Dashboard({ children }: { children: ReactNode }) {
         <ModalBox
           key={modal}
           title={
-            modal === "compare"
-              ? "Add a comparison"
-              : modal === "search"
-                ? "Search markets"
-                : modal === "settings"
-                  ? "Account & settings"
-                  : authModal
-                    ? "Coinframe account"
-                    : "Navigation"
+            modal === "watch"
+              ? "Add to watchlist"
+              : modal === "compare"
+                ? "Add a comparison"
+                : modal === "search"
+                  ? "Search markets"
+                  : modal === "settings"
+                    ? "Account & settings"
+                    : authModal
+                      ? "Coinframe account"
+                      : "Navigation"
           }
           close={() => setModal(null)}
         >
@@ -660,51 +724,26 @@ export default function Dashboard({ children }: { children: ReactNode }) {
           {modal === "settings" && (
             <>
               <AccountPanel account={account} />
-              <div className="preferences">
-                <h3>Market display</h3>
-                <label>
-                  Show market news popups
-                  <input type="checkbox" checked={newsOn} onChange={(e) => setNewsOn(e.target.checked)} />
-                </label>
-                <label>
-                  Show UTC clock
-                  <input
-                    type="checkbox"
-                    checked={clockOn}
-                    onChange={(e) => setClockOn(e.target.checked)}
-                  />
-                </label>
-                <label>
-                  Show estimated feed delay
-                  <input
-                    type="checkbox"
-                    checked={visibleLag}
-                    onChange={(e) => setVisibleLag(e.target.checked)}
-                  />
-                </label>
-                <p>
-                  Feed delay estimates how long recent Binance events took to reach this browser. Timing
-                  varies with your connection and device clock.
-                </p>
-                <button
-                  className="control"
-                  onClick={() => {
-                    retry();
-                    setModal(null);
-                  }}
-                >
-                  Reconnect feed
-                </button>
-              </div>
+              <MarketPreferences
+                {...{ newsOn, setNewsOn, clockOn, setClockOn, visibleLag, setVisibleLag }}
+                reconnect={() => {
+                  retry();
+                  setModal(null);
+                }}
+              />
             </>
           )}
-          {(modal === "search" || modal === "compare") && (
+          {(modal === "search" || modal === "compare" || modal === "watch") && (
             <MarketSearch
+              now={now}
               tickers={tickers}
               stars={watchlist}
-              excluded={modal === "compare" ? compared : undefined}
+              excluded={modal === "compare" ? compared : modal === "watch" ? watchlist : undefined}
               select={(s) => {
-                if (modal === "compare") {
+                if (modal === "watch") {
+                  if (!watchlist.includes(s)) toggle(s);
+                  setModal(null);
+                } else if (modal === "compare") {
                   setCompared((old) => (old.length < 4 && !old.includes(s) ? [...old, s] : old));
                   setModal(null);
                 } else select(s);

@@ -7,7 +7,7 @@ export const spans = {
   "90D": { minutes: 1440, count: 90 },
 };
 export type Span = keyof typeof spans;
-type Close = Pick<Candle, "time" | "close">;
+type Close = Pick<Candle, "time" | "close" | "closed">;
 
 // Compare completed candles at identical UTC boundaries. A missing minute
 // stays missing rather than borrowing the previous price or a different day.
@@ -19,21 +19,45 @@ export function compareMarkets(history: Record<string, Close[]>, span: Span, now
   const lines = Object.entries(history).map(([symbol, candles]) => {
     const map = new Map<number, number>();
     for (const bar of candles) {
-      if (Number.isFinite(bar.close) && bar.close > 0 && Number.isInteger(bar.time / step))
-        map.set(bar.time + step, bar.close);
+      if (
+        bar?.closed === false ||
+        !Number.isFinite(bar?.close) ||
+        bar.close <= 0 ||
+        !Number.isSafeInteger(bar.time) ||
+        bar.time % step !== 0
+      )
+        continue;
+      const at = bar.time + step;
+      const previous = map.get(at);
+      // Conflicting versions of a close are ambiguous regardless of response order.
+      map.set(at, previous === undefined || previous === bar.close ? bar.close : NaN);
     }
-    const prices = times.map((t) => map.get(t) ?? null);
+    const prices = times.map((t) => {
+      const v = map.get(t);
+      return v !== undefined && Number.isFinite(v) ? v : null;
+    });
     const start = prices[0];
     const values = prices.map((p) => (p !== null && start !== null ? (p / start - 1) * 100 : null));
     const valid = values.filter((n) => n !== null);
+    const gaps = prices.length - valid.length;
+    let peak = 0,
+      worst = 0;
+    // Peak-to-trough loss over confirmed closes. A gap could hide either extreme.
+    if (!gaps)
+      for (const value of prices) {
+        if (value === null) continue;
+        peak = Math.max(peak, value);
+        worst = Math.min(worst, (value / peak - 1) * 100);
+      }
     const change = values[count];
     return {
       symbol,
       prices,
       values,
       change,
-      high: valid.length ? Math.max(...valid) : null,
-      low: valid.length ? Math.min(...valid) : null,
+      drawdown: gaps ? null : worst,
+      high: !gaps ? Math.max(...valid) : null,
+      low: !gaps ? Math.min(...valid) : null,
       gaps: prices.filter((n) => n === null).length,
     };
   });

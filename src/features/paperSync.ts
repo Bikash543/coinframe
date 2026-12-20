@@ -21,8 +21,14 @@ function validRevision(value: unknown): value is string {
 
 // Keep sync metadata out of both the simulator and the cloud payload.
 function accountOnly(account: Account): Account {
-  const { balance, positions, pending, history } = account;
-  return { balance, positions, pending, history };
+  const { balance, startingBalance, positions, pending, history } = account;
+  return {
+    balance,
+    ...(startingBalance !== undefined && { startingBalance }),
+    positions,
+    pending,
+    history,
+  };
 }
 
 // Postgres jsonb reorders object keys. Identical retries after a lost reply must converge.

@@ -56,12 +56,12 @@ export function pressureRows(
   now: number,
 ): PressureRow[] {
   if (!Number.isFinite(now) || now <= 0) return [];
-  // useMarket merges snapshots with the stream, deduplicated and newest first.
-  const bySymbol = new Map<string, Trade[]>();
+  // Snapshot and stream messages can overlap at a reconnect. Count each fill once per market.
+  const bySymbol = new Map<string, Map<string, Trade>>();
   for (const t of trades) {
     if (pair ? t.symbol !== pair : !core.has(t.symbol)) continue;
-    const group = bySymbol.get(t.symbol) ?? [];
-    if (group.length >= sampleCount) continue;
+    const group = bySymbol.get(t.symbol) ?? new Map<string, Trade>();
+    if (!t.id || group.has(t.id)) continue;
     if (
       !Number.isFinite(t.time) ||
       t.time > now + 5000 ||
@@ -71,15 +71,17 @@ export function pressureRows(
       (t.side !== "buy" && t.side !== "sell")
     )
       continue;
-    group.push(t);
-    if (group.length === 1) bySymbol.set(t.symbol, group);
+    group.set(t.id, t);
+    if (group.size === 1) bySymbol.set(t.symbol, group);
   }
 
   const rows: PressureRow[] = [];
   // A computed 15-point move can land a few floating-point units below 15.
   const epsilon = 1e-9;
-  for (const group of bySymbol.values()) {
-    if (group.length < sampleCount || now - group[0].time > 90_000) continue;
+  for (const trades of bySymbol.values()) {
+    if (trades.size < sampleCount) continue;
+    const group = [...trades.values()].sort((a, b) => b.time - a.time);
+    if (now - group[0].time > 90_000) continue;
     const row = sample(group);
     if (![row.total, row.buy, row.prev].every(Number.isFinite)) continue;
     if (row.buy >= threshold - epsilon && row.diff >= 15 - epsilon) row.signal = "Buying";

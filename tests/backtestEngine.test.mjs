@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { simulate } from "../src/features/backtestEngine.ts";
+import { parseStrategy } from "../src/features/strategyText.ts";
+import { simulate, firstPosition } from "../src/features/backtestEngine.ts";
 
 const start = 1_800_000_000;
 const dt = 300;
@@ -291,4 +292,226 @@ test("nested groups enforce separate per-side budgets and reject empty or too-de
   for (let depth = 0; depth < 8; depth++) clause = { any: [clause] };
   assert.equal(run([100, 100], { ...long, entry: [clause] }).trades.length, 1);
   assert.throws(() => run([100, 100], { ...long, entry: [{ all: [clause] }] }), /nested groups/);
+});
+
+test("first-position estimates match net fills at stop and target, including capped shorts", () => {
+  for (const strategy of [long, short]) {
+    for (const risk of [1, 100]) {
+      const settings = { balance: 10000, leverage: 5, fee: 0.1, stop: 5, reward: 2, risk };
+      const plan = firstPosition(settings, strategy.side);
+      const up = strategy === long;
+      const stop = run(
+        [100, { open: 100, low: up ? 94 : 100, high: up ? 100 : 106 }],
+        strategy,
+        settings,
+      );
+      const target = run(
+        [100, { open: 100, low: up ? 100 : 89, high: up ? 111 : 100 }],
+        strategy,
+        settings,
+      );
+      near(plan.loss, -stop.trades[0].profit);
+      near(plan.gain, target.trades[0].profit);
+      near(plan.netReward, plan.gain / plan.loss);
+      assert.equal(plan.capped, risk === 100);
+    }
+  }
+  const narrow = firstPosition(
+    { balance: 10000, leverage: 2, fee: 0.1, stop: 0.05, reward: 1, risk: 1 },
+    "Long",
+  );
+  assert.ok(narrow.gain < 0);
+  assert.equal(narrow.netReward, null);
+});
+
+test("flat spot prices lose exactly modeled bid/ask slippage and fees, once, on both sides", () => {
+  for (const strategy of [long, short]) {
+    const result = run([100, 100, 100], strategy, { slippageBps: 10, fee: 0.1 });
+    const d = strategy === long ? 1 : -1;
+    const [trade] = result.trades;
+    const entry = 100 + d * 0.1;
+    const exit = 100 - d * 0.1;
+    const quantity = 2000 / entry;
+    near(trade.entry, entry);
+    near(trade.exit, exit);
+    near(result.slippageCost, quantity * 0.2);
+    near(result.fees, quantity * (entry + exit) * 0.001);
+    near(result.cash, 10000 - result.slippageCost - result.fees);
+    near(result.curve[2], 10000 - quantity * 0.1 - 2);
+    near(trade.profit, result.cash - 10000);
+    assert.equal(trade.reason, "End of test");
+    assert.deepEqual(run([100, 100], strategy), run([100, 100], strategy, { slippageBps: 0 }));
+  }
+});
+
+test("opening exits respect the actual open before adverse slippage, without looking at later wicks", () => {
+  for (const [strategy, gap, normal, d] of [
+    [long, 92, 101, 1],
+    [short, 108, 99, -1],
+  ]) {
+    const rules = { ...strategy, exit: [always] };
+    for (const [open, reason] of [
+      [gap, "Stop loss"],
+      [normal, "Exit rule"],
+    ]) {
+      const result = run([100, 100, { open, high: 150, low: 50 }], rules, { slippageBps: 25 });
+      const [trade] = result.trades;
+      const quantity = 2000 / trade.entry;
+      assert.equal(trade.reason, reason);
+      assert.equal(trade.to, time(2));
+      near(trade.entry, 100 + d * 0.25);
+      near(trade.exit, open - d * open * 0.0025);
+      near(result.slippageCost, quantity * (0.25 + open * 0.0025));
+      near(result.cash, 10000 + quantity * d * (open - 100) - result.slippageCost);
+    }
+  }
+});
+
+test("with slippage, planned risk matches stop exits and targets remain resting limits", () => {
+  for (const strategy of [long, short]) {
+    const settings = {
+      balance: 10000,
+      leverage: 5,
+      fee: 0.1,
+      stop: 5,
+      reward: 2,
+      risk: 1,
+      slippageBps: 20,
+    };
+    const plan = firstPosition(settings, strategy.side);
+    const d = strategy === long ? 1 : -1;
+    const entry = 100 + 0.2 * d;
+    const quantity = plan.amount / entry;
+    const stop = run([100, { open: 100, high: 150, low: 50 }], strategy, settings);
+    const trigger = entry * (1 - d * 0.05);
+    assert.equal(stop.trades[0].reason, "Stop loss");
+    near(stop.trades[0].exit, trigger * (1 - d * 0.002));
+    near(stop.slippageCost, quantity * (0.2 + trigger * 0.002));
+    near(stop.trades[0].profit, -plan.loss);
+    assert.equal(plan.immediateStop, false);
+    const target = run([100, 100, 100 + d * 20], strategy, settings);
+    assert.equal(target.trades[0].reason, "Take profit");
+    near(target.trades[0].exit, entry * (1 + d * 0.1));
+    near(target.trades[0].profit, plan.gain);
+    near(target.slippageCost, quantity * 0.2);
+  }
+});
+
+test("a slipped stop cannot exceed the liquidation cap or consume more than the balance", () => {
+  for (const strategy of [long, short]) {
+    const settings = {
+      balance: 10000,
+      leverage: 20,
+      fee: 0.1,
+      stop: 4.9,
+      reward: 2,
+      risk: 100,
+      slippageBps: 100,
+    };
+    const plan = firstPosition(settings, strategy.side);
+    const d = strategy === long ? 1 : -1;
+    const entry = 100 + d;
+    const result = run([100, { open: 100, high: 130, low: 70 }, 100], strategy, settings);
+    assert.equal(result.trades.length, 1);
+    const [trade] = result.trades;
+    assert.equal(trade.reason, "Liquidation");
+    near(trade.exit, entry * (1 - d * 0.05));
+    near(result.slippageCost, (plan.amount / entry) * (1 + entry * 0.001));
+    near(-trade.profit, plan.loss);
+    near(result.cash, 0);
+    const gap = run([100, 100, 100 - d * 30], strategy, settings);
+    near(gap.slippageCost, plan.amount / entry);
+    near(gap.cash, 0);
+  }
+});
+
+test("a stop inside the opening slippage exits immediately, even on a flat bar", () => {
+  for (const strategy of [long, short]) {
+    const settings = {
+      balance: 10000,
+      leverage: 3,
+      fee: 0.1,
+      stop: 0.1,
+      reward: 2,
+      risk: 1,
+      slippageBps: 50,
+    };
+    const plan = firstPosition(settings, strategy.side);
+    assert.equal(plan.immediateStop, true);
+    assert.equal(plan.netReward, null);
+    const [trade] = run([100, 100], strategy, settings).trades;
+    assert.equal(trade.from, trade.to);
+    assert.equal(trade.reason, "Stop loss");
+    near(trade.profit, -plan.loss);
+  }
+});
+
+test("the engine rejects invalid slippage and provisional bars, and skips empty entry bars", () => {
+  for (const slippageBps of [-1, 1.5, 101, NaN, Infinity, "2", null]) {
+    assert.throws(() => run([100, 100], long, { slippageBps }), /slippage/);
+  }
+  assert.throws(() => run([100, { open: 101, closed: false }]), /candles/);
+  const result = run([100, { open: 100, volume: 0 }, 101]);
+  assert.equal(result.trades[0].from, time(2));
+  const once = { ...long, entry: [compare(close, "above", number(100))] };
+  assert.equal(run([101, { open: 100, volume: 0 }, 101], once).trades.length, 0);
+});
+
+test("parsed OHLC and volume conditions use closed bars and the current volume average", () => {
+  const strategy = parseStrategy(
+    "Buy when high > 102 and low < 98 and close > open and volume > volumeSMA(2). Exit when volume < volumeSMA(2).",
+  );
+  const prices = [
+    { open: 100, volume: 100 },
+    { open: 100, volume: 10 },
+    { open: 100, high: 103, low: 97, close: 102, volume: 14 },
+    { open: 102, close: 103, high: 104, low: 101, volume: 13 },
+    104,
+  ];
+  const [trade] = run(prices, strategy).trades;
+  assert.equal(trade.from, time(3));
+  assert.equal(trade.entry, 102);
+  assert.equal(trade.to, time(4));
+  assert.equal(trade.reason, "Exit rule");
+  assert.equal(trade.exit, 104);
+  const avg = parseStrategy("Go long when volumeSMA(2) >= 12 and volumeSMA(2) <= 12.");
+  assert.equal(run(prices, avg).trades[0].from, time(3));
+  assert.equal(run(prices.slice(0, 2), avg).trades.length, 0);
+});
+
+test("Wilder ATR seeds from n bars including gaps, then smooths each new true range", () => {
+  // True ranges of 2, 6 and 1 give ATR(2) of 4 and 2.5, in price units.
+  const prices = [
+    { open: 100, high: 101, low: 99 },
+    { open: 105, high: 106, low: 105 },
+    { open: 105, high: 106, low: 105 },
+    105,
+  ];
+  const initial = parseStrategy("Buy when ATR(2) >= 4 and ATR(2) <= 4.");
+  const cross = parseStrategy("Go short when ATR(2) crosses below 3 and ATR(2) >= 2.5.");
+  assert.equal(run(prices, initial).trades[0].from, time(2));
+  assert.equal(run(prices, cross).trades[0].from, time(3));
+  const cold = parseStrategy("Buy when ATR(2) > 0.");
+  assert.equal(run(prices.slice(0, 2), cold).trades.length, 0);
+  const gapDown = [prices[0], { open: 95, high: 95, low: 94 }, 96];
+  assert.equal(run(gapDown, initial).trades[0].from, time(2));
+});
+
+test("decimal touches at a stop or target count despite floating-point rounding", () => {
+  for (const [strategy, entry, price, reason] of [
+    [long, 0.12, 0.114, "Stop loss"],
+    [long, 0.1, 0.11, "Take profit"],
+    [short, 0.1, 0.105, "Stop loss"],
+    [short, 0.19, 0.171, "Take profit"],
+  ]) {
+    for (const scale of [1, 1e-8]) {
+      const open = entry * scale;
+      const exact = price * scale;
+      const miss = exact + (open - exact) * 1e-6;
+      const touch = (n) => ({ open, high: Math.max(open, n), low: Math.min(open, n) });
+      assert.equal(run([open, touch(exact)], strategy).trades[0].reason, reason);
+      assert.equal(run([open, open, exact], strategy).trades[0].reason, reason);
+      assert.equal(run([open, touch(miss)], strategy).trades[0].reason, "End of test");
+    }
+  }
 });

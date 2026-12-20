@@ -21,9 +21,12 @@ import {
   X,
   ChartNoAxesGantt,
   MoveUpRight,
+  TrendingUp,
+  TrendingDown,
   type LucideIcon,
 } from "lucide-react";
-import { price, priceDigits } from "@/lib/format";
+import { price } from "@/lib/format";
+import levels from "./paperLevels.module.css";
 import type { Candle } from "@/lib/market";
 import { defaultIndicators, type IndicatorSettings } from "./indicatorMath";
 import { isDrawing, type Drawing, type DrawingTool } from "./chartDrawings";
@@ -50,7 +53,12 @@ const drawingTools: { id: DrawingTool; label: string; icon: LucideIcon; hint?: s
     icon: MoveUpRight,
     hint: "Choose the start and end points of the line.",
   },
-  { id: "horizontal", label: "Horizontal line", icon: Minus, hint: "Select a price level on the chart." },
+  {
+    id: "horizontal",
+    label: "Horizontal line",
+    icon: Minus,
+    hint: "Select a price level on the chart.",
+  },
   {
     id: "rectangle",
     label: "Rectangle",
@@ -62,6 +70,18 @@ const drawingTools: { id: DrawingTool; label: string; icon: LucideIcon; hint?: s
     label: "Fibonacci retracement",
     icon: ChartNoAxesGantt,
     hint: "Choose two swing points to show retracement levels.",
+  },
+  {
+    id: "long",
+    label: "Long position",
+    icon: TrendingUp,
+    hint: "Pick entry, stop below, then target above. The last point sets width. R:R excludes fees. Drawing only.",
+  },
+  {
+    id: "short",
+    label: "Short position",
+    icon: TrendingDown,
+    hint: "Pick entry, stop above, then target below. The last point sets width. R:R excludes fees. Drawing only.",
   },
   {
     id: "measure",
@@ -120,9 +140,17 @@ function Period({
     />
   );
 }
-type LevelKey = "takeProfit" | "stopLoss";
+export type LevelKey = "takeProfit" | "stopLoss";
 export type ChartTargets = {
-  options: { id: string; label: string; takeProfit?: number; stopLoss?: number }[];
+  options: {
+    id: string;
+    label: string;
+    side?: "Long" | "Short";
+    entry?: number;
+    pending?: boolean;
+    takeProfit?: number;
+    stopLoss?: number;
+  }[];
   selected: string;
   select: (id: string) => void;
   setPrice: (id: string, field: LevelKey, value: number | undefined) => string | null;
@@ -159,28 +187,32 @@ export default function ChartWorkspace({
   const [redo, setRedo] = useState<Drawing[][]>([]);
   const [undo, setUndo] = useState<Drawing[][]>([]);
   const [tool, chooseTool] = useState<DrawingTool>("cursor");
-  const [pick, setPick] = useState<{ id: string; field: LevelKey } | null>(null);
-  const [issue, setIssue] = useState("");
+  const [pick, setPick] = useState<{ id: string; pending?: boolean; field: LevelKey } | null>(null);
+  const [issue, setIssue] = useState<{ id: string; text: string }>();
   const selected = targets?.options.find((t) => t.id === targets.selected);
-  const picking = pick && selected?.id === pick.id ? pick.field : null;
+  // Switching tickets from the list or filling a pending order ends the old edit.
+  if (pick && (selected?.id !== pick.id || selected.pending !== pick.pending)) setPick(null);
+  if (issue && issue.id !== selected?.id) setIssue(undefined);
+  const picking = pick?.field ?? null;
+  const warning = issue?.text;
   const setTool = useCallback((tool: DrawingTool) => {
     chooseTool(tool);
     setPick(null);
-    setIssue("");
+    setIssue(undefined);
   }, []);
-  function applyPrice(field: LevelKey, value?: number) {
-    if (!targets || !selected) return;
-    const problem = targets.setPrice(selected.id, field, value);
-    if (problem) setIssue(problem);
+  function editPrice(field: LevelKey) {
+    setTool("cursor");
+    if (selected && picking !== field) setPick({ id: selected.id, pending: selected.pending, field });
+  }
+  function applyPrice(id: string, field: LevelKey, value?: number) {
+    if (!targets || !selected || id !== selected.id) return;
+    const problem =
+      value !== undefined && (!Number.isFinite(value) || value <= 0)
+        ? "Enter a positive price."
+        : targets.setPrice(id, field, value);
+    if (problem) setIssue({ id, text: problem });
     else setTool("cursor");
   }
-  const roundLevel = (value: number) => Number(value.toFixed(priceDigits(candles[0]?.open ?? value)));
-  const handlePrice = (drawing: Drawing) => {
-    if (picking && drawing.type === "horizontal") {
-      const rounded = roundLevel(drawing.price);
-      applyPrice(picking, rounded);
-    }
-  };
   const [hidden, setHidden] = useState(false);
   const [open, setOpen] = useState(false);
   const [temporary, setTemporary] = useState(false);
@@ -462,6 +494,7 @@ export default function ChartWorkspace({
       {targets && (
         <div className={s.targets} role="group" aria-label="Set chart exits">
           <select
+            title={selected?.label}
             aria-label="Order to manage"
             value={selected?.id ?? ""}
             onChange={(e) => {
@@ -491,10 +524,7 @@ export default function ChartWorkspace({
                   title={"Set " + title.toLowerCase() + " on chart"}
                   aria-label={"Set " + title.toLowerCase() + " on chart"}
                   aria-pressed={picking === field}
-                  onClick={() => {
-                    setTool("cursor");
-                    if (selected && picking !== field) setPick({ id: selected.id, field });
-                  }}
+                  onClick={() => editPrice(field)}
                 >
                   {show ? (field === "takeProfit" ? "TP " : "SL ") + price(value) : "+ " + title}
                 </button>
@@ -502,7 +532,7 @@ export default function ChartWorkspace({
                   <button
                     title={"Clear " + title.toLowerCase()}
                     aria-label={"Clear " + title.toLowerCase()}
-                    onClick={() => applyPrice(field)}
+                    onClick={() => selected && applyPrice(selected.id, field)}
                   >
                     <X size={12} />
                   </button>
@@ -527,20 +557,43 @@ export default function ChartWorkspace({
           })}
         </div>
       )}
-      {picking && (
-        <div className={s.hint} role="status">
-          <span>
-            {issue ||
-              "Select a price on the chart to set " +
-                (picking === "takeProfit" ? "take profit" : "stop loss") +
-                "."}
-          </span>
-          <button onClick={() => setTool("cursor")}>Cancel</button>
-        </div>
+      {picking && selected && (
+        <form
+          key={selected.id + picking}
+          className={levels.precise}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const value = Number(new FormData(event.currentTarget).get("level"));
+            applyPrice(selected.id, picking, value);
+          }}
+        >
+          <label>
+            {picking === "takeProfit" ? "TP" : "SL"}
+            <input
+              name="level"
+              type="number"
+              step="any"
+              min="0"
+              required
+              inputMode="decimal"
+              aria-label={picking === "takeProfit" ? "Take profit price" : "Stop loss price"}
+              defaultValue={selected[picking]}
+              placeholder="Price in USDT"
+            />
+          </label>
+          <button type="submit">Set price</button>
+          <button type="button" onClick={() => setTool("cursor")}>
+            Cancel
+          </button>
+          <span>Tap or drag on the chart.</span>
+        </form>
       )}
-      {issue && !picking && (
+      {warning && (
         <p className={s.hint} role="alert">
-          {issue}
+          {warning}
+          <button type="button" onClick={() => setIssue(undefined)}>
+            Dismiss
+          </button>
         </p>
       )}
       {temporary && (
@@ -564,11 +617,17 @@ export default function ChartWorkspace({
             {...{ candles, interval, line, orders, indicators }}
             onControls={setControls}
             drawings={hidden ? none : drawings}
-            drawingTool={picking ? "horizontal" : tool}
-            onDraw={picking ? handlePrice : add}
-            previewPrice={
-              picking && targets && selected
-                ? (value) => targets.estimate(selected.id, picking, roundLevel(value))
+            drawingTool={tool}
+            onDraw={add}
+            exits={
+              targets && selected
+                ? {
+                    ticket: selected,
+                    picking,
+                    estimate: targets.estimate,
+                    apply: applyPrice,
+                    edit: editPrice,
+                  }
                 : undefined
             }
           />

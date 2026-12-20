@@ -1,89 +1,154 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
+import { clock, price } from "@/lib/format";
+import type { Candle } from "@/lib/market";
 import Brand from "./Brand";
+import { Coin, Delta } from "./Prices";
+import ThemeSwitch from "./ThemeSwitch";
 import { AccountPanel, useWatchlist } from "./WatchAccount";
 import s from "./authPage.module.css";
 
-function MarketArt() {
-  // A decorative illustration, intentionally without a price scale or instrument labels.
-  const bars = [
-    [58, 234, 36],
-    [104, 202, 54],
-    [150, 185, 27],
-    [196, 202, 59],
-    [242, 155, 44],
-    [288, 119, 57],
-    [334, 145, 53],
-    [380, 96, 52],
-    [426, 63, 43],
-  ];
+function BitcoinChart({ candles }: { candles: Candle[] }) {
+  const high = Math.max(...candles.map((bar) => bar.high));
+  const low = Math.min(...candles.map((bar) => bar.low));
+  const last = candles[candles.length - 1];
+  const change = (last.close / candles[0].open - 1) * 100;
+  const y = (value: number) => (high === low ? 100 : 190 - ((value - low) / (high - low)) * 180);
+  const end = (last.time + 3600) * 1000;
   return (
-    <svg className={s.art} viewBox="0 0 500 320" aria-hidden="true">
-      <defs>
-        <pattern id="lattice" width="46" height="26" patternUnits="userSpaceOnUse">
-          <path
-            d="M0 0L46 26 M46 0L0 26"
-            fill="none"
-            stroke="#427ac1"
-            strokeOpacity=".29"
-            strokeWidth=".8"
-          />
-        </pattern>
-        <radialGradient id="fade">
-          <stop offset=".42" stopColor="white" />
-          <stop offset="1" stopColor="white" stopOpacity="0" />
-        </radialGradient>
-        <mask id="lights">
-          <ellipse cx="250" cy="188" rx="275" ry="135" fill="url(#fade)" />
-        </mask>
-        <linearGradient id="face" x2=".8" y2="1">
-          <stop stopColor="#75daff" />
-          <stop offset=".44" stopColor="#3d93ff" />
-          <stop offset="1" stopColor="#185de8" />
-        </linearGradient>
-        <linearGradient id="side" x2=".2" y2="1">
-          <stop stopColor="#3f88ff" />
-          <stop offset="1" stopColor="#133fbe" />
-        </linearGradient>
-        <linearGradient id="wick" x1="0" y1="0" x2="0" y2="1">
-          <stop stopColor="#8adfff" />
-          <stop offset=".72" stopColor="#327fff" />
-          <stop offset="1" stopColor="#327fff" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <rect width="500" height="320" fill="url(#lattice)" mask="url(#lights)" />
-      {[106, 206, 254].map((y) => (
-        <path
-          key={y}
-          d={"M26 " + y + "H473"}
-          stroke="#4984c2"
-          strokeWidth="1"
-          opacity=".34"
-          strokeDasharray="2 5"
-        />
-      ))}
-      {bars.map(([x, y, h], i) => (
-        <g key={x} transform={"translate(" + x + " " + y + ")"} opacity={i === 3 || i === 6 ? 0.56 : 1}>
-          <rect x="-1.5" y="-31" width="3" height={h + 84} rx="1.5" fill="url(#wick)" />
-          <path d={"M-14 0L0 8V" + (h + 8) + "L-14 " + h + "Z"} fill="url(#face)" />
-          <path d={"M14 0L0 8V" + (h + 8) + "L14 " + h + "Z"} fill="url(#side)" />
-          <path d="M-14 0L0 -8L14 0L0 8Z" fill="#a4eaff" stroke="#cef4ff" strokeWidth=".7" />
-        </g>
-      ))}
-      <path
-        d="M18 249C74 233 104 185 156 185S224 218 279 163S343 146 386 110Q416 84 451 84"
-        fill="none"
-        stroke="#78cfff"
-        strokeWidth="1.5"
-        strokeOpacity=".9"
-      />
-      <circle cx="451" cy="84" r="10" fill="#4fbaff" opacity=".21" />
-      <circle cx="451" cy="84" r="4" fill="#b2ebff" />
-    </svg>
+    <>
+      <div className={s.quote}>
+        <strong>{price(last.close)}</strong>
+        <Delta value={change} />
+        <span>24h</span>
+      </div>
+      <svg className={s.chart} viewBox="0 0 480 200" aria-hidden="true">
+        {[10, 55, 100, 145, 190].map((row) => (
+          <path key={row} d={"M0 " + row + "h480"} stroke="currentColor" />
+        ))}
+        {candles.map((bar, i) => {
+          const color = bar.close < bar.open ? "var(--red)" : "var(--green)";
+          const x = 10 + i * 20;
+          return (
+            <g key={bar.time}>
+              <line x1={x} x2={x} y1={y(bar.high)} y2={y(bar.low)} stroke={color} strokeWidth="1.6" />
+              <rect
+                x={x - 6}
+                width="12"
+                y={y(Math.max(bar.open, bar.close))}
+                height={Math.max(1.5, Math.abs(y(bar.close) - y(bar.open)))}
+                fill={color}
+              />
+            </g>
+          );
+        })}
+      </svg>
+      <dl className={s.stats}>
+        <div>
+          <dt>24h low</dt>
+          <dd>{price(low)}</dd>
+        </div>
+        <div>
+          <dt>24h high</dt>
+          <dd>{price(high)}</dd>
+        </div>
+        <div>
+          <dt>Last close</dt>
+          <dd>
+            <time dateTime={new Date(end).toISOString()}>{clock(end).slice(0, 5)} UTC</time>
+          </dd>
+        </div>
+      </dl>
+    </>
+  );
+}
+
+function MarketPreview() {
+  const [candles, setCandles] = useState<Candle[] | null>(null);
+  useEffect(() => {
+    // Refresh this optional preview at the next UTC close, independently of authentication.
+    const desktop = window.matchMedia("(min-width: 901px)");
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let latest = 0;
+    let busy = false;
+    async function load() {
+      if (!desktop.matches || document.hidden || controller.signal.aborted || busy) return;
+      const close = Math.floor(Date.now() / 3600000) * 3600000;
+      if (latest === close) return;
+      busy = true;
+      clearTimeout(timer);
+      try {
+        const res = await fetch("/api/markets?kind=candles&symbol=BTC&interval=60&limit=120", {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+          referrerPolicy: "no-referrer",
+        });
+        if (!res.ok) throw Error();
+        const data: { symbol: string; interval: number; candles: Candle[] } = await res.json();
+        const bars = data.candles.filter((bar) => bar.closed).slice(-24);
+        const hour = Math.floor(Date.now() / 3600000);
+        if (
+          data.symbol !== "BTC" ||
+          data.interval !== 60 ||
+          bars.length !== 24 ||
+          bars.some(
+            (bar, i) =>
+              bar.time !== (hour - 24 + i) * 3600 ||
+              ![bar.open, bar.close, bar.low, bar.high].every(
+                (value) => Number.isFinite(value) && value > 0,
+              ) ||
+              bar.high < Math.max(bar.open, bar.close) ||
+              bar.low > Math.min(bar.open, bar.close),
+          )
+        )
+          throw Error();
+        latest = hour * 3600000;
+        if (!controller.signal.aborted) setCandles(bars);
+      } catch {
+        if (!controller.signal.aborted) setCandles([]);
+      } finally {
+        busy = false;
+        if (!controller.signal.aborted)
+          timer = setTimeout(
+            load,
+            latest >= close ? Math.max(5000, latest + 3605000 - Date.now()) : 60000,
+          );
+      }
+    }
+    document.addEventListener("visibilitychange", load);
+    desktop.addEventListener("change", load);
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", load);
+      desktop.removeEventListener("change", load);
+    };
+  }, []);
+  return (
+    <aside className={s.market} aria-label="Market snapshot">
+      <div className={s.marketBody}>
+        <div className={s.marketTitle}>
+          <Coin symbol="BTC" size={32} />
+          <h2>BTC / USDT</h2>
+          <span>1h candles</span>
+        </div>
+        {candles?.length ? (
+          <BitcoinChart candles={candles} />
+        ) : (
+          <p className={s.message}>
+            {candles ? "Bitcoin prices are unavailable right now." : "Loading Bitcoin prices…"}
+          </p>
+        )}
+        <Link className={s.browse} href="/overview?market=BTC">
+          View market <ArrowUpRight size={16} aria-hidden="true" />
+        </Link>
+      </div>
+    </aside>
   );
 }
 
@@ -95,48 +160,50 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
   useEffect(() => {
     if (authenticated) router.replace("/overview");
   }, [authenticated, router]);
+
   return (
     <main className={s.page}>
-      <div className={s.shell}>
-        <header className={s.header}>
-          <Brand />
-          <Link href="/" className={s.back}>
-            <ArrowLeft size={15} aria-hidden="true" />
-            Back to home
-          </Link>
-        </header>
-        <div className={s.body}>
-          <section className={s.form} aria-labelledby="account-heading">
-            <h1 id="account-heading">{account.pendingAgreement ? "One last step" : signup ? "Create your account" : "Welcome back"}</h1>
-            <p>{account.pendingAgreement ? "Review the disclosure to open your workspace." : signup ? "Join Coinframe for free." : "Log in to your Coinframe workspace."}</p>
-            {authenticated ? (
-              <p role="status">Opening your workspace…</p>
-            ) : (
-              <>
-                <AccountPanel account={account} initialMode={mode} standalone />
-                <Link className={s.privacy} href="/privacy">Privacy policy</Link>
-                {!account.pendingAgreement && <div className={s.switchMode}>
+      <header className={s.header}>
+        <Brand />
+        <Link href="/">Back to home</Link>
+        <ThemeSwitch />
+      </header>
+      <div className={s.body}>
+        <section className={s.form} aria-labelledby="account-heading">
+          <h1 id="account-heading">
+            {account.pendingAgreement
+              ? "Review the risks"
+              : signup
+                ? "Create your account"
+                : "Log in to Coinframe"}
+          </h1>
+          {!authenticated && !account.pendingAgreement && signup && (
+            <p className={s.intro}>
+              Sync your watchlist, test strategies and trade with virtual funds for free.
+            </p>
+          )}
+          {authenticated ? (
+            <p role="status">Opening your workspace…</p>
+          ) : (
+            <>
+              <AccountPanel account={account} initialMode={mode} standalone />
+              {!account.pendingAgreement && (
+                <p className={s.switchMode}>
                   {signup ? "Already have an account?" : "New to Coinframe?"}{" "}
                   <Link href={signup ? "/login" : "/signup"}>
                     {signup ? "Log in" : "Create an account"}
                   </Link>
-                </div>}
-              </>
-            )}
-          </section>
-          <aside className={s.story}>
-            <h2>
-              Study the market.
-              <br />
-              <span>Test your ideas.</span>
-            </h2>
-            <p>
-              Track 500 crypto markets, backtest your strategies and practise trading with virtual funds.
-            </p>
-            <MarketArt />
-          </aside>
-        </div>
+                </p>
+              )}
+            </>
+          )}
+        </section>
+        <MarketPreview />
       </div>
+      <footer className={s.footer}>
+        <Link href="/privacy">Privacy policy</Link>
+        <Link href="/overview">Browse markets as a guest</Link>
+      </footer>
     </main>
   );
 }

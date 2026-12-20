@@ -93,3 +93,66 @@ test("the scan and coin view agree for both directions at all timeframes", () =>
       }
     }
 });
+
+test("breakouts require four core checks, a directional ADX and a close beyond the prior range", () => {
+  for (const minutes of [5, 15, 60])
+    for (const sign of [1, -1]) {
+      const bars = history(sign, minutes, 42);
+      const base = analyze(bars, minutes, 0.5, now);
+      assert.equal(base.state, sign === 1 ? "Long bias" : "Short bias");
+      assert.equal(base.adx, 100);
+      assert.equal(base.strong, false, "touching the range edge is insufficient");
+      const last = bars.at(-1);
+      last.close += sign * 0.5;
+      const result = analyze(bars, minutes, 0.5, now);
+      assert.equal(result.rangeHigh, Math.max(...bars.slice(-21, -1).map((b) => b.high)));
+      assert.equal(result.rangeLow, Math.min(...bars.slice(-21, -1).map((b) => b.low)));
+      assert.equal(result.strong, true);
+      assert.deepEqual(
+        result.checks.map((c) => c.passed),
+        [true, true, true, true, true, true],
+      );
+      assert.deepEqual(confirmInterest(spotConditions(bars, minutes, now), 0.5), result);
+      const forming = { ...last, time: boundary / 1000, closed: false, high: 1e8, volume: 0 };
+      assert.deepEqual(analyze([...bars, forming], minutes, 0.5, now), result);
+      for (const change of [null, 0, -1, NaN]) {
+        const failed = analyze(bars, minutes, change, now);
+        assert.equal(failed.state, "Wait");
+        assert.equal(failed.strong, false);
+        assert.equal(failed.checks[3].passed, change === null || Number.isNaN(change) ? null : false);
+      }
+      last.volume = 119;
+      assert.equal(analyze(bars, minutes, 0.5, now).strong, false);
+      assert.match(analyze(bars, minutes, null, now).reason, /volume/i);
+    }
+});
+test("provisional and missing data cannot count as a confirmed breakout", () => {
+  const bars = history(1, 5, 27);
+  bars.at(-1).close += 0.5;
+  const short = analyze(bars, 5, 1, now);
+  assert.equal(short.adx, null);
+  assert.equal(short.checks[4].passed, null);
+  assert.equal(short.strong, false);
+  bars.at(-1).closed = false;
+  const result = analyze(bars, 5, 1, now);
+  assert.equal(result.state, "Unavailable");
+  assert.equal(result.strong, false);
+  assert.equal(result.checks.length, 0);
+  const flat = analyze(history(0, 5, 50), 5, 3, now);
+  assert.equal(flat.adx, 0);
+  assert.equal(flat.strong, false);
+});
+test("ADX alone cannot confirm a breakout against directional movement", () => {
+  const bars = history(1, 5, 50);
+  // Price rises even as successive lows expand downward.
+  for (const [i, bar] of bars.entries()) bar.low = 99 - 1.5 * i;
+  bars.at(-1).close += 0.5;
+  const result = analyze(bars, 5, 1, now);
+  assert.equal(result.adx, 100);
+  assert.equal(result.state, "Long bias");
+  assert.equal(result.strong, false);
+  assert.deepEqual(
+    result.checks.map((c) => c.passed),
+    [true, true, true, true, false, true],
+  );
+});

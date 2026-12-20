@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Search,
   Star,
+  Plus,
   SlidersHorizontal,
 } from "lucide-react";
 import Link from "next/link";
@@ -15,6 +16,9 @@ import { SYMBOLS, type Ticker } from "@/lib/market";
 import { price, short } from "@/lib/format";
 import { coinNames } from "@/lib/sections";
 import { Coin, Delta, Spark } from "./Prices";
+import { freshQuotes, marketSummary } from "./marketTiles";
+import { matchMarkets } from "./marketComparison";
+import s from "./watchlist.module.css";
 
 type BaseProps = { tickers: Ticker[]; select: (s: string) => void };
 export const Cards = memo(function Cards({ tickers, select, symbol }: BaseProps & { symbol: string }) {
@@ -36,13 +40,13 @@ export const Cards = memo(function Cards({ tickers, select, symbol }: BaseProps 
     };
   }, []);
   return (
-    <section className="summary-cards" aria-label="Leading cryptocurrencies">
+    <section className="panel summary-cards" aria-label="Leading cryptocurrencies">
       {SYMBOLS.slice(0, 4).map((s) => {
         const t = tickers.find((t) => t.symbol === s);
         return (
           <button
             key={s}
-            className="panel asset-card"
+            className="asset-card"
             aria-pressed={s === symbol}
             onClick={() => select(s)}
             aria-label={"Show " + coinNames[s] + " chart"}
@@ -54,7 +58,7 @@ export const Cards = memo(function Cards({ tickers, select, symbol }: BaseProps 
             </span>
             <strong>{t ? "$" + price(t.price) : "—"}</strong>
             <span className="asset-change">
-              {t && <Delta value={t.change} badge />} <small>24h</small>
+              {t && <Delta value={t.change} />} <small>24h</small>
             </span>
             <Spark data={sparks[s]} down={!!t && t.change < 0} />
           </button>
@@ -118,11 +122,20 @@ export const MarketTable = memo(function MarketTable({
   tickers,
   select,
   stars,
+  addMarket,
   toggle,
   mode,
-}: { stars: string[]; toggle: (s: string) => void; mode: string } & BaseProps) {
+  now,
+}: {
+  now: number;
+  stars: string[];
+  addMarket: () => void;
+  toggle: (s: string) => void;
+  mode: string;
+} & BaseProps) {
   const home = mode === "",
     watch = mode === "watchlist";
+  const [showFilters, setShowFilters] = useState(false);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("All");
   const [sort, setSort] = useState<Column>("volume");
@@ -131,12 +144,35 @@ export const MarketTable = memo(function MarketTable({
   const [page, setPage] = useState(0);
   const [minVolume, setMin] = useState(0);
   const [minChange, setMove] = useState(0);
-  const list = tickers
+  const quotes = freshQuotes(tickers, now);
+  const followed = new Set(stars);
+  const saved = quotes.filter((t) => followed.has(t.symbol));
+  const available = new Set(saved.map((t) => t.symbol));
+  const missing = stars.filter((symbol) => !available.has(symbol));
+  const summary = marketSummary(saved);
+  const matches = search.trim()
+    ? new Set(
+        matchMarkets(
+          search,
+          quotes.map((q) => q.symbol),
+          coinNames,
+        ),
+      )
+    : null;
+  const filtered = !!(search.trim() || minVolume || minChange || tab !== "All");
+  function resetFilters() {
+    setPage(0);
+    setMove(0);
+    setMin(0);
+    setTab("All");
+    setSearch("");
+  }
+  const list = quotes
     .filter((t) => {
-      if ((watch || tab === "Watchlist") && !stars.includes(t.symbol)) return false;
+      if ((watch || tab === "Watchlist") && !followed.has(t.symbol)) return false;
       if ((tab === "Gainers" && t.change <= 0) || (tab === "Losers" && t.change >= 0)) return false;
       if (t.volume < minVolume || Math.abs(t.change) < minChange) return false;
-      return (t.symbol + " " + coinNames[t.symbol]).toLowerCase().includes(search.trim().toLowerCase());
+      return !matches || matches.has(t.symbol);
     })
     .sort(
       (a, b) =>
@@ -152,23 +188,96 @@ export const MarketTable = memo(function MarketTable({
   const cols = columns.filter(([col]) => !home || !["high", "low"].includes(col));
   return (
     <section className="panel table-panel">
-      <div className="panel-heading">
-        <h2>{home ? "Markets" : watch ? "Saved markets" : "Spot markets"}</h2>
-        {home ? (
-          <button
-            className="link"
-            onClick={() => {
-              setPage(0);
-              setSearch("");
-              setExpanded(!expanded);
-            }}
-          >
-            {expanded ? "Show less" : "View all " + list.length} <ChevronRight size={14} />
-          </button>
-        ) : (
-          <span className="subtle">{list.length} pairs · USDT</span>
-        )}
-      </div>
+      {watch ? (
+        <>
+          <div className="watch-actions">
+            <span>
+              <b>{stars.length} saved</b> · {list.length} showing · USDT
+            </span>
+            <button className="control" disabled={stars.length >= SYMBOLS.length} onClick={addMarket}>
+              <Plus size={16} /> Add market
+            </button>
+          </div>
+          {saved.length > 0 && (
+            <div
+              className={s.summary}
+              role="group"
+              aria-label="All watchlist markets with recent prices"
+            >
+              <div>
+                <span>24h breadth</span>
+                <strong>
+                  <span className="positive">{summary.up} up</span> · {summary.flat} flat ·{" "}
+                  <span className="negative">{summary.down} down</span>
+                </strong>
+              </div>
+              <div>
+                <span>24h volume · USDT</span>
+                <strong>{short(summary.volume)}</strong>
+              </div>
+              {(
+                [
+                  ["Top gainer", summary.gainer],
+                  ["Top loser", summary.loser],
+                ] as const
+              ).map(([title, row]) => (
+                <div key={title}>
+                  <span>{title}</span>
+                  {row ? (
+                    <button onClick={() => select(row.symbol)}>
+                      <Coin symbol={row.symbol} size={17} />
+                      {row.symbol} <Delta value={row.change} />
+                    </button>
+                  ) : (
+                    <strong>—</strong>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {!!missing.length && (
+            <details className={s.missing}>
+              <summary>
+                {missing.length} saved {missing.length === 1 ? "market has" : "markets have"} no recent
+                quote
+              </summary>
+              <ul>
+                {missing.map((symbol) => (
+                  <li key={symbol}>
+                    <button className="link" onClick={() => select(symbol)}>
+                      {symbol}/USDT
+                    </button>
+                    <button
+                      aria-label={"Remove " + symbol + " from watchlist"}
+                      onClick={() => toggle(symbol)}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
+      ) : (
+        <div className="panel-heading">
+          <h2>{home ? "Markets" : "Spot markets"}</h2>
+          {home ? (
+            <button
+              className="link"
+              onClick={() => {
+                setPage(0);
+                setSearch("");
+                setExpanded(!expanded);
+              }}
+            >
+              {expanded ? "Show less" : "View all " + list.length} <ChevronRight size={14} />
+            </button>
+          ) : (
+            <span className="subtle">{list.length} pairs · USDT</span>
+          )}
+        </div>
+      )}
       <div className="filters">
         <div className="tabs">
           {filters.map((f) => (
@@ -199,10 +308,20 @@ export const MarketTable = memo(function MarketTable({
             />
           </label>
         )}
+        {!home && (
+          <button
+            className="control more-filters"
+            aria-expanded={showFilters}
+            onClick={() => setShowFilters(!showFilters)}
+          >
+            <SlidersHorizontal size={15} /> Filters{" "}
+            {(minVolume > 0 || minChange > 0) &&
+              "(" + [minVolume, minChange].filter(Boolean).length + ")"}
+          </button>
+        )}
       </div>
-      {!home && (
+      {!home && showFilters && (
         <div className="filter-grid">
-          <SlidersHorizontal size={15} />
           <label>
             24h volume{" "}
             <select
@@ -235,16 +354,7 @@ export const MarketTable = memo(function MarketTable({
               ))}
             </select>
           </label>
-          <button
-            className="link"
-            onClick={() => {
-              setPage(0);
-              setMove(0);
-              setMin(0);
-              setTab("All");
-              setSearch("");
-            }}
-          >
+          <button className="link" onClick={resetFilters}>
             Clear filters
           </button>
         </div>
@@ -262,6 +372,7 @@ export const MarketTable = memo(function MarketTable({
                   >
                     <button
                       onClick={() => {
+                        setPage(0);
                         setDescending(sort === col ? !descending : col !== "symbol");
                         setSort(col);
                       }}
@@ -300,8 +411,8 @@ export const MarketTable = memo(function MarketTable({
                 </td>
                 {!home && (
                   <>
-                    <td>{price(t.high)}</td>
-                    <td>{price(t.low)}</td>
+                    <td>{Number.isFinite(t.high) && t.high >= t.price ? price(t.high) : "—"}</td>
+                    <td>{t.low > 0 && t.low <= t.price ? price(t.low) : "—"}</td>
                   </>
                 )}
                 <td>{short(t.volume)}</td>
@@ -310,19 +421,31 @@ export const MarketTable = memo(function MarketTable({
           </tbody>
         </table>
         {!list.length && (
-          <p className="empty">
-            {!tickers.length ? (
-              "Waiting for market quotes…"
-            ) : (watch || tab === "Watchlist") && !stars.length ? (
+          <p className="empty" role="status">
+            {(watch || tab === "Watchlist") && !stars.length ? (
               <>
-                Star a market in the{" "}
-                <Link className="link" href="/overview">
-                  overview
-                </Link>{" "}
-                to follow it here.
+                {watch ? (
+                  <>
+                    Your watchlist is empty.{" "}
+                    <button className="link" onClick={addMarket}>
+                      Add a market
+                    </button>
+                  </>
+                ) : (
+                  "Use the star next to a market to follow it here."
+                )}
               </>
+            ) : !quotes.length || (watch && !saved.length) ? (
+              "Waiting for recent market quotes…"
             ) : (
-              "No pairs match your filters."
+              <>
+                No pairs match your filters.{" "}
+                {filtered && (
+                  <button className="link" onClick={resetFilters}>
+                    Clear filters
+                  </button>
+                )}
+              </>
             )}
           </p>
         )}

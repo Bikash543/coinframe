@@ -73,6 +73,7 @@ function Summary({ rows, select }: { rows: Ticker[]; select: Select }) {
 
 const Cell = memo(function Cell({
   symbol,
+  spot,
   change,
   x,
   y,
@@ -83,6 +84,7 @@ const Cell = memo(function Cell({
   details,
   inspect,
 }: Tile & {
+  spot: number;
   change: number;
   select: Select;
   active: boolean;
@@ -109,6 +111,7 @@ const Cell = memo(function Cell({
     >
       {icon && <Coin symbol={symbol} size={Math.min(size, 32)} />}
       {size >= 10 && <strong style={{ fontSize: size }}>{symbol}</strong>}
+      {icon && h > 165 && w > 155 && <small className={s.spot}>{price(spot)} USDT</small>}
       {showChange && (
         <span
           style={{ fontSize: Math.max(10, Math.min(19, size * 0.61, (w - 7) / (label.length * 0.7))) }}
@@ -169,6 +172,7 @@ function Tiles({ rows, select, sizing, width, height }: MapProps & { width: numb
           y={Math.round(y)}
           w={Math.round(x + w) - Math.round(x)}
           h={Math.round(y + h) - Math.round(y)}
+          spot={indexed.get(symbol)!.price}
           change={indexed.get(symbol)!.change}
           select={select}
         />
@@ -242,8 +246,8 @@ function MarketList({ rows, select }: { rows: Ticker[]; select: Select }) {
       <div>
         <span>Market</span>
         <span>Price</span>
-        <span>24h</span>
-        <span>Volume</span>
+        <span>24h move</span>
+        <span>24h vol.</span>
       </div>
       {rows.map((row) => (
         <button key={row.symbol} onClick={() => select(row.symbol)}>
@@ -276,13 +280,34 @@ export default memo(function MarketHeatmap({
   const [scope, setScope] = useState<Scope>("Top 30");
   const [sizing, setSizing] = useState<Sizing>("Volume");
   const [list, setList] = useState(false);
-  const rows = useMemo(
-    () => heatmapRows(tickers, now, scope, stars, sizing),
-    [tickers, now, scope, stars, sizing],
+  const [move, setMove] = useState("All moves");
+  const options = ["All moves", "Gainers", "Losers", "±5% or more"] as const;
+  const selection = useMemo(
+    () => heatmapRows(tickers, now, scope, stars, list ? "Equal" : sizing),
+    [tickers, now, scope, stars, list, sizing],
   );
+  const rows = useMemo(
+    () =>
+      move === "All moves"
+        ? selection
+        : selection.filter((row) =>
+            move === "Gainers"
+              ? row.change > 0
+              : move === "Losers"
+                ? row.change < 0
+                : Math.abs(row.change) >= 5,
+          ),
+    [move, selection],
+  );
+  const noMoves = !rows.length && selection.length > 0;
+  const missing =
+    scope === "Watchlist" ? stars.length - heatmapRows(tickers, now, scope, stars, "Equal").length : 0;
   const noStars = scope === "Watchlist" && !stars.length;
   const zeroOnly =
-    !rows.length && sizing === "Volume" && heatmapRows(tickers, now, scope, stars, "Equal").length > 0;
+    !selection.length &&
+    !list &&
+    sizing === "Volume" &&
+    heatmapRows(tickers, now, scope, stars, "Equal").length > 0;
   return (
     <section className={"panel " + s.panel} aria-label="24-hour spot heatmap">
       <div className={s.controls}>
@@ -293,7 +318,18 @@ export default memo(function MarketHeatmap({
             </button>
           ))}
         </div>
-        <div className={s.switches}>
+        <label className={s.filter}>
+          <select
+            aria-label="Filter by 24-hour move"
+            value={move}
+            onChange={(event) => setMove(event.target.value)}
+          >
+            {options.map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+        </label>
+        <div className={s.switches} data-list={list}>
           {!list && (
             <div className={"seg " + s.segment} role="group" aria-label="Tile area">
               {(["Volume", "Equal"] as const).map((option) => (
@@ -313,6 +349,11 @@ export default memo(function MarketHeatmap({
           </div>
         </div>
       </div>
+      {missing > 0 && (
+        <p className={s.absent}>
+          {missing} of {stars.length} saved markets without recent prices.
+        </p>
+      )}
       {rows.length ? (
         <>
           <Summary rows={rows} select={select} />
@@ -336,8 +377,15 @@ export default memo(function MarketHeatmap({
           )}
         </>
       ) : (
-        <div className={"empty " + s.empty}>
-          {noStars ? (
+        <div role="status" className={"empty " + s.empty}>
+          {noMoves ? (
+            <>
+              <span>No markets match this move.</span>
+              <button className="link" onClick={() => setMove("All moves")}>
+                Show all moves
+              </button>
+            </>
+          ) : noStars ? (
             <span>
               Star a coin in the{" "}
               <Link href="/overview" className="link">

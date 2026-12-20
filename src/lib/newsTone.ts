@@ -44,7 +44,7 @@ const negative: Rule[] = [
 export function headlineTone(title: string): { tone: NewsTone; reason: string } {
   const text = title.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
   if (
-    /\?|\b(?:less gain|fewer gains|erases? gains|trims? gains|loses? gains|slower growth|may|considering|seeks?|plans? to|expects?|could|might|would|if|unlikely|denies|denied|no|not|never|without|avoids?|averts?|prevent(?:s|ed)?|protect(?:s|ed)?|warns? of|fears? of|fails? to|failed to|rumou?rs?|possible|potential|uncertain)\b|n't\b/.test(
+    /\?|\b(?:less gain|fewer gains|erases? gains|trims? gains|loses? gains|slower growth|may|considering|seeks?|plans? to|expects?|could|might|would|if|unlikely|denies|denied|no|not|never|without|avoids?|averts?|prevent(?:s|ed)?|protect(?:s|ed)?|warns? of|fears? of|fails? to|failed to|rumou?rs?|possible|potential|uncertain|will|forecast(?:s|ed)?|predict(?:s|ed|ion[s]?)?|projected|poised to|set to|on track to|calls? for|bets? on|hopes? for|braces? for|risks? of)\b|n't\b/.test(
       text,
     )
   ) {
@@ -52,6 +52,12 @@ export function headlineTone(title: string): { tone: NewsTone; reason: string } 
   }
   // Treat the direction of charges and economic statistics separately from price moves.
   const clean = text
+    // A change in traded volume, open interest or short liquidations alone is not a price move.
+    .replace(
+      /\b(?:trading volume|volume|open interest|short liquidations?|funding rates?|transaction counts?|transactions?) (?:falls?|fell|drops?|slumps?|plunges?|declines?|rall(?:y|ies|ied)|tumbles?|rise[sn]?|rose|surge[sd]?|jump(?:s|ed)?|climb(?:s|ed)?|soar(?:s|ed)?|hits? (?:a )?record high)\b/g,
+      "",
+    )
+    .replace(/\bshort liquidations?\b/g, "")
     .replace(/\b(?:lifts? (?:the )?ban|wins? (?:a )?lawsuit)\b/g, "grants relief")
     .replace(/\b(?:drops? (?:the )?(?:case|lawsuit|charges)|charges dismissed)\b/g, "grants relief")
     .replace(

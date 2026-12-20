@@ -42,24 +42,45 @@ function Ladder({ book, levels }: { book: DepthBook; levels: number }) {
     );
   }
   return (
-    <div className={s.ladder}>
+    <div className={s.ladder} tabIndex={0} role="region" aria-label="Bid and ask levels">
       {side(bids, true)}
       {side(asks, false)}
     </div>
   );
 }
-function FillEstimate({ book, levels }: { book: DepthBook | null; levels: number }) {
+function FillEstimate({
+  book,
+  levels,
+  delayed,
+  stats,
+}: {
+  book: DepthBook | null;
+  levels: number;
+  delayed: boolean;
+  stats: ReturnType<typeof liquidity> | null;
+}) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState("1000");
-  const fill = book && estimateFill(book, side, Number(amount), levels);
+  const valid = Number.isFinite(+amount) && +amount >= 0.01;
+  const fill = valid && book && estimateFill(book, side, Number(amount), levels);
+  const quote = book && (side === "buy" ? book.asks[0][0] : book.bids[0][0]);
+  const available = stats && (side === "buy" ? stats.askValue : stats.bidValue);
   return (
     <section className={"panel " + s.sim} aria-label="Estimated market fill">
       <div>
         <h2>Estimated market fill</h2>
-        <p className={s.caption}>Visible levels only · Before fees</p>
+        <p className={s.caption}>
+          {delayed && book ? "Delayed snapshot · " + clock(book.time) + " UTC" : "Visible orders only"} ·
+          Excludes fees
+        </p>
+        {quote && (
+          <p className={s.caption}>
+            Best {side === "buy" ? "ask" : "bid"} · {levelPrice(quote)} USDT
+          </p>
+        )}
       </div>
       <div className={s.controls}>
-        <div className="tabs" aria-label="Order side" role="group">
+        <div className="tabs" aria-label="Order side" role="group" data-side={side}>
           <button onClick={() => setSide("buy")} aria-pressed={side === "buy"}>
             Buy
           </button>
@@ -70,6 +91,7 @@ function FillEstimate({ book, levels }: { book: DepthBook | null; levels: number
         <label className={s.amount}>
           <input
             aria-label="Order value in USDT"
+            aria-invalid={!valid}
             type="number"
             min="0.01"
             step="any"
@@ -95,11 +117,16 @@ function FillEstimate({ book, levels }: { book: DepthBook | null; levels: number
         </div>
       ) : (
         <p className={s.caption}>
-          {!book
-            ? "Waiting for a current book."
-            : !(+amount > 0)
-              ? "Enter a positive order value."
-              : "Insufficient visible depth for this size."}
+          {!valid ? (
+            "Enter at least 0.01 USDT."
+          ) : !book || available === null ? (
+            "Waiting for current quotes."
+          ) : (
+            <>
+              Only {number(available)} USDT visible on the {side === "buy" ? "ask" : "bid"} side. Reduce
+              the order{levels < 20 ? " or show more levels" : ""}.
+            </>
+          )}
         </p>
       )}
     </section>
@@ -117,12 +144,12 @@ function DepthPanels({ symbol }: { symbol: string }) {
       <section className={"panel " + s.tile} aria-label="Liquidity analysis">
         <div className={s.heading}>
           <div className={s.controls}>
-            <h2>Liquidity analysis</h2>
+            <h2>Spot liquidity</h2>
             <span className={s.source} data-feed={status}>
               <i />
               {venue(symbol)} · {labels[status]} {book && " · " + clock(book.time) + " UTC"}
             </span>
-            {status === "offline" && (
+            {(status === "offline" || status === "delayed") && (
               <button className="link" onClick={retry}>
                 <RefreshCw size={13} />
                 Retry
@@ -182,8 +209,14 @@ function DepthPanels({ symbol }: { symbol: string }) {
         <section className={"panel " + s.book} aria-label="Spot order book">
           <div className={s.heading}>
             <h2>Order book</h2>
-            <small>Mid · {stats ? levelPrice(Number(stats.mid.toPrecision(12))) : "—"}</small>
+            <small>Mid · {stats ? levelPrice(Number(stats.mid.toPrecision(12))) : "—"} USDT</small>
           </div>
+          {book && (book.bids.length < levels || book.asks.length < levels) && (
+            <p className={s.caption}>
+              Partial depth · {Math.min(levels, book.bids.length)} bid levels and{" "}
+              {Math.min(levels, book.asks.length)} ask levels.
+            </p>
+          )}
           {book ? (
             <Ladder book={book} levels={levels} />
           ) : (
@@ -193,7 +226,7 @@ function DepthPanels({ symbol }: { symbol: string }) {
           )}
         </section>
       </div>
-      <FillEstimate book={book} levels={levels} />
+      <FillEstimate book={book} levels={levels} delayed={status === "delayed"} stats={stats} />
     </>
   );
 }
@@ -214,14 +247,14 @@ export default memo(function OrderFlow({
       <details className={"panel " + s.note}>
         <summary>How to read order flow</summary>
         <p>
-          Depth shows resting orders on {venue(symbol)} spot. Orders can move or be cancelled before
-          trading. The heatmap groups nearby prices, scales colors to the largest visible bin and traces
-          the midpoint. Times are in UTC. Binance depth uses receipt time.
+          Resting orders on {venue(symbol)} spot can move or be cancelled. The heatmap groups nearby
+          prices, scales color to the largest visible group and traces the midpoint. Times are UTC.
+          Binance depth uses receipt time.
         </p>
         <p>
-          The fill estimate walks the selected levels starting at the best offer for a buy or the best bid
-          for a sell. Slippage is the difference from that quote in basis points (100 bps = 1%). No orders
-          are sent. CVD uses actual trades in its own sample, independent of depth.
+          The estimate starts at the best ask for a buy or best bid for a sell. Slippage measures the
+          difference from that quote in basis points (100 bps = 1%). No orders are sent. Cumulative
+          volume delta (CVD) tracks a separate sample of executed trades.
         </p>
       </details>
     </>

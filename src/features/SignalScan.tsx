@@ -1,11 +1,11 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, ChevronRight, RefreshCw } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, RefreshCw } from "lucide-react";
 import { SYMBOLS } from "@/lib/market";
 import { clock } from "@/lib/format";
 import { Coin, Delta } from "./Prices";
-import type { SignalMatch } from "./signals";
+import { scanResults, type ScanFilter, type ScanSort, type SignalMatch } from "./signals";
 import styles from "./scan.module.css";
 
 type Interval = 5 | 15 | 60;
@@ -15,13 +15,21 @@ type Page = {
   end: number;
   total: number;
   skipped: number;
+  missingInterest: number;
   delayed: number;
   next: number | null;
 };
-type Progress = Pick<Page, "matches" | "checked" | "end" | "skipped"> & {
+type Progress = Pick<Page, "matches" | "checked" | "end" | "skipped" | "missingInterest"> & {
   status: "Scanning" | "Complete" | "Interrupted";
 };
-const empty: Progress = { matches: [], checked: 0, skipped: 0, end: 0, status: "Scanning" };
+const empty: Progress = {
+  matches: [],
+  checked: 0,
+  skipped: 0,
+  missingInterest: 0,
+  end: 0,
+  status: "Scanning",
+};
 
 async function fetchPage(minutes: Interval, page: number, signal: AbortSignal): Promise<Page> {
   const response = await fetch("/api/signals/scan?interval=" + minutes + "&page=" + page, {
@@ -30,12 +38,6 @@ async function fetchPage(minutes: Interval, page: number, signal: AbortSignal): 
   if (!response.ok) throw Error();
   return response.json();
 }
-function rank(results: Map<string, SignalMatch>) {
-  return Array.from(results.values()).sort(
-    (a, b) => b.volumeRatio - a.volumeRatio || a.symbol.localeCompare(b.symbol),
-  );
-}
-
 function useScan(minutes: Interval) {
   const [progress, setProgress] = useState(empty);
   const [attempt, setAttempt] = useState(0);
@@ -53,16 +55,21 @@ function useScan(minutes: Interval) {
     function visibility() {
       if (document.hidden) {
         if (!complete) controller.abort();
-      } else if (signal.aborted || boundary() !== end) {
+      } else if (boundary() !== end) {
+        rollover();
+      } else if (signal.aborted) {
         setAttempt((n) => n + 1);
       }
     }
 
     function rollover() {
-      if (signal.aborted || document.hidden || boundary() === end) return;
+      if (boundary() === end) return;
+      // Clear even if hiding the tab already aborted the request. A resumed
+      // tab must not show the old matches during the exchange settling delay.
       controller.abort();
       setProgress(empty);
-      setAttempt((n) => n + 1);
+      setWaiting(false);
+      if (!document.hidden) setAttempt((n) => n + 1);
     }
     let retryTimer: ReturnType<typeof setTimeout>;
     async function scan() {
@@ -70,9 +77,22 @@ function useScan(minutes: Interval) {
       setWaiting(false);
       setProgress({ ...empty, end });
       let page: number | null = 0,
-        skipped = 0;
+        skipped = 0,
+        missingInterest = 0;
       const results = new Map<string, SignalMatch>();
-      const delayedPages = new Map<number, number>();
+      const delayedPages = new Map<number, Page>();
+      function applyPage(index: number, batch: Page) {
+        // A recheck is an authoritative replacement, including when an
+        // exchange corrected a previous match or more markets went offline.
+        const previous = delayedPages.get(index);
+        const key = (row: SignalMatch) => row.symbol + (row.rangeEvent ? ":event" : ":momentum");
+        for (const match of previous?.matches ?? []) results.delete(key(match));
+        for (const match of batch.matches) results.set(key(match), match);
+        missingInterest += (batch.missingInterest ?? 0) - (previous?.missingInterest ?? 0);
+        skipped += batch.skipped - (previous?.skipped ?? 0);
+        if (batch.delayed > 0) delayedPages.set(index, batch);
+        else delayedPages.delete(index);
+      }
       try {
         while (page !== null && !signal.aborted) {
           if (boundary() !== end) {
@@ -86,21 +106,19 @@ function useScan(minutes: Interval) {
             return;
           }
           if (batch.end !== end || batch.total !== SYMBOLS.length) throw Error();
-          if (batch.delayed > 0 || batch.skipped === 25) delayedPages.set(page, batch.skipped);
-          skipped += batch.skipped;
-          for (const match of batch.matches) results.set(match.symbol, match);
-          const matches = rank(results);
+          applyPage(page, batch);
+          const matches = Array.from(results.values());
           page = batch.next;
           setProgress({
             end,
             matches,
             skipped,
+            missingInterest,
             checked: batch.checked,
             status: page === null ? "Complete" : "Scanning",
           });
         }
-        // Near the close a contract history may lag its spot candles.
-        // Retry only affected pages and preserve complete results in the meantime.
+        // Retry only pages with late spot or contract data.
         let attempts = 0;
         async function recheck() {
           if (signal.aborted) return;
@@ -109,7 +127,7 @@ function useScan(minutes: Interval) {
             return;
           }
           attempts++;
-          for (const [index, previous] of [...delayedPages]) {
+          for (const index of [...delayedPages.keys()]) {
             try {
               const batch = await fetchPage(minutes, index, signal);
               if (signal.aborted) return;
@@ -117,17 +135,15 @@ function useScan(minutes: Interval) {
                 rollover();
                 return;
               }
-              if (batch.end !== end || batch.skipped > previous) continue;
-              for (const match of batch.matches) results.set(match.symbol, match);
-              skipped += batch.skipped - previous;
-              if (batch.delayed || batch.skipped === 25) delayedPages.set(index, batch.skipped);
-              else delayedPages.delete(index);
+              if (batch.end !== end || batch.total !== SYMBOLS.length) continue;
+              applyPage(index, batch);
               setProgress({
                 end,
                 skipped,
+                missingInterest,
                 checked: batch.total,
                 status: "Complete",
-                matches: rank(results),
+                matches: Array.from(results.values()),
               });
             } catch {
               if (signal.aborted) return;
@@ -143,7 +159,9 @@ function useScan(minutes: Interval) {
         }
         queueRetry();
       } catch {
-        if (!signal.aborted) setProgress((p) => ({ ...p, status: "Interrupted" }));
+        if (signal.aborted) return;
+        if (boundary() !== end) rollover();
+        else setProgress((p) => ({ ...p, status: "Interrupted" }));
       }
     }
     const deadline = setTimeout(rollover, Math.max(1, end + span - Date.now() + 20));
@@ -162,23 +180,102 @@ function useScan(minutes: Interval) {
   return { progress, waiting, retry: () => setAttempt((n) => n + 1) };
 }
 
-type Props = { symbol: string; onChoose: (symbol: string) => void };
-function ScanResults({ symbol, onChoose, minutes }: Props & { minutes: Interval }) {
+type Props = {
+  watchlist: string[];
+  symbol: string;
+  onChoose: (symbol: string) => void;
+  minutes: Interval;
+  onInterval: (minutes: Interval) => void;
+};
+const filters: ScanFilter[] = ["Momentum", "Breakouts", "Failed breaks"];
+const sorts: ScanSort[] = ["Relative volume", "OI change", "Trend strength", "EMA distance"];
+function ScanResults({
+  symbol,
+  onChoose,
+  minutes,
+  onInterval,
+  watchlist,
+  filter,
+  setFilter,
+  sort,
+  setSort,
+  starred,
+  setStarred,
+}: Props & {
+  filter: ScanFilter;
+  setFilter: (filter: ScanFilter) => void;
+  sort: ScanSort;
+  setSort: (sort: ScanSort) => void;
+  starred: boolean;
+  setStarred: (on: boolean) => void;
+}) {
   const { progress, waiting, retry } = useScan(minutes);
   const [expanded, setExpanded] = useState({ Bullish: false, Bearish: false });
-  const { matches, status, checked, skipped, end } = progress;
+  const { matches, status, checked, skipped, missingInterest, end } = progress;
+  const watch = starred ? new Set(watchlist) : undefined;
+  const visible = scanResults(matches, filter, sort, watch);
+  const failed = filter === "Failed breaks";
+  const coverage = checked - skipped - (failed ? 0 : missingInterest);
   return (
-    <>
-      <div className={styles.meta}>
-        <span>{end ? "Closed " + clock(end) + " UTC" : "Waiting for the latest close"}</span>
+    <section className={"panel " + styles.panel} aria-label="Signal matches">
+      <div className={styles.top}>
+        <h2>Market scan</h2>
+        <div className={styles.filter} role="group" aria-label="Signal type">
+          {filters.map((option) => (
+            <button
+              key={option}
+              aria-pressed={option === filter}
+              onClick={() => {
+                setFilter(option);
+                setExpanded({ Bullish: false, Bearish: false });
+              }}
+            >
+              {option} <span>{scanResults(matches, option, sort, watch).length}</span>
+            </button>
+          ))}
+        </div>
+        <div className="tabs" role="group" aria-label="Scan timeframe">
+          {([5, 15, 60] as const).map((n) => (
+            <button key={n} aria-pressed={n === minutes} onClick={() => onInterval(n)}>
+              {n === 60 ? "1h" : n + "m"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className={styles.tools}>
+        <label>
+          <input type="checkbox" checked={starred} onChange={(e) => setStarred(e.target.checked)} />
+          Watchlist only
+        </label>
+        <label>
+          Sort by
+          <select value={sort} onChange={(e) => setSort(e.target.value as ScanSort)}>
+            {sorts.map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+        </label>
         <span>
-          {status} · {checked} / {SYMBOLS.length}
+          {failed
+            ? "Spot pattern · Open interest optional"
+            : filter === "Breakouts"
+              ? "Momentum plus trend strength and range break"
+              : "Price, RSI, volume and open interest agree"}
         </span>
-        {skipped > 0 && (
-          <span>
-            {skipped} unavailable{waiting ? " · Retrying late data" : ""}
+      </div>
+      <div className={styles.meta}>
+        <span>{end ? "Closed " + clock(end).slice(0, 5) + " UTC" : "Waiting for the latest close"}</span>
+        {checked > 0 && (
+          <span title="Markets with enough data to accept or rule out the selected pattern">
+            {coverage} evaluated
           </span>
         )}
+        {skipped > 0 && <span>{skipped} missing prices</span>}
+        {!failed && missingInterest > 0 && <span>{missingInterest} missing OI</span>}
+        {waiting && <span>Retrying late data</span>}
+        <span>
+          {status === "Complete" ? "Scanned" : status} {checked} / {SYMBOLS.length}
+        </span>
         {status === "Interrupted" && (
           <button className="link" onClick={retry}>
             <RefreshCw size={13} />
@@ -198,42 +295,72 @@ function ScanResults({ symbol, onChoose, minutes }: Props & { minutes: Interval 
       </div>
       <div className={styles.sides}>
         {(["Bullish", "Bearish"] as const).map((side) => {
-          const up = side === "Bullish";
-          const Icon = up ? ArrowUpRight : ArrowDownRight;
-          const rows = matches.filter((row) => row.side === side);
+          const up = side === "Bullish",
+            Icon = up ? ArrowUpRight : ArrowDownRight;
+          const rangeMove = failed
+            ? up
+              ? "Low reclaimed"
+              : "High rejected"
+            : up
+              ? "Breakout"
+              : "Breakdown";
+          const rows = visible.filter((row) => row.side === side);
           return (
             <section className={styles.side} key={side} aria-label={side + " matches"}>
               <h3 className={up ? "positive" : "negative"}>
-                <Icon size={18} />
+                <Icon size={18} aria-hidden />
                 {side}
                 <span>{rows.length}</span>
               </h3>
               {rows.length ? (
-                <div className={styles.list}>
+                <>
                   <div className={styles.columns}>
-                    <span>Coin</span>
+                    <span>Market</span>
                     <span>Price Δ</span>
                     <span title="Open interest change">OI Δ</span>
-                    <span>Rel. vol.</span>
-                    <span />
+                    <span title="Volume vs. the previous 20 bars">Rel. vol.</span>
+                    {sort === "EMA distance" ? (
+                      <span title="Distance from EMA 9, in units of average true range">ATR</span>
+                    ) : (
+                      <span title="Average directional index">ADX</span>
+                    )}
                   </div>
                   {(expanded[side] ? rows : rows.slice(0, 5)).map((row) => (
                     <button
                       key={row.symbol}
                       className={styles.match}
-                      title={row.symbol + " · RSI " + row.rsi.toFixed(1)}
+                      title={
+                        row.symbol +
+                        " · RSI " +
+                        row.rsi.toFixed(1) +
+                        (row.strong || failed ? " · " + rangeMove : "")
+                      }
                       aria-current={symbol === row.symbol ? "true" : undefined}
-                      aria-label={"Inspect " + row.symbol + " " + side.toLowerCase() + " signal"}
+                      aria-label={
+                        "Inspect " +
+                        row.symbol +
+                        " " +
+                        side.toLowerCase() +
+                        " signal" +
+                        (row.strong || failed ? ", " + rangeMove.toLowerCase() : "")
+                      }
                       onClick={() => onChoose(row.symbol)}
                     >
                       <span>
-                        <Coin symbol={row.symbol} size={19} />
-                        <b>{row.symbol}</b>
+                        <Coin symbol={row.symbol} size={21} />
+                        <span>
+                          <b>{row.symbol}</b>
+                          {(row.strong || failed) && <small>{rangeMove}</small>}
+                        </span>
                       </span>
                       <Delta value={row.priceChange} />
-                      <Delta value={row.oiChange} />
+                      {row.oiChange == null ? <span>—</span> : <Delta value={row.oiChange} />}
                       <span>{row.volumeRatio.toFixed(2)}×</span>
-                      <ChevronRight size={14} />
+                      <span>
+                        {sort === "EMA distance"
+                          ? (row.distance?.toFixed(2) ?? "—")
+                          : (row.adx?.toFixed(1) ?? "—")}
+                      </span>
                     </button>
                   ))}
                   {rows.length > 5 && (
@@ -245,45 +372,47 @@ function ScanResults({ symbol, onChoose, minutes }: Props & { minutes: Interval 
                       {expanded[side] ? "Show less" : "Show all " + rows.length}
                     </button>
                   )}
-                </div>
+                </>
               ) : (
                 <p className={styles.empty}>
                   {status === "Scanning"
                     ? "Checking markets…"
                     : status === "Interrupted"
                       ? "Scan interrupted."
-                      : skipped === checked
+                      : coverage === 0
                         ? "No verified market data."
-                        : "No coins met all conditions."}
+                        : "No " +
+                          side.toLowerCase() +
+                          (starred ? " watchlist matches" : " matches") +
+                          " at this close."}
                 </p>
               )}
             </section>
           );
         })}
       </div>
-    </>
-  );
-}
-
-export default memo(function SignalScan({ symbol, onChoose }: Props) {
-  const [minutes, setMinutes] = useState<Interval>(5);
-  return (
-    <section className={"panel " + styles.panel} aria-label="Signal matches">
-      <div className={styles.top}>
-        <h2>Signal matches</h2>
-        <div className="tabs" role="group" aria-label="Scan timeframe">
-          {([5, 15, 60] as const).map((n) => (
-            <button key={n} aria-pressed={n === minutes} onClick={() => setMinutes(n)}>
-              {n === 60 ? "1h" : n + "m"}
-            </button>
-          ))}
-        </div>
-      </div>
-      <ScanResults key={minutes} symbol={symbol} minutes={minutes} onChoose={onChoose} />
       <p className={styles.hint}>
-        Matches require price trend, RSI, relative volume and rising open interest (OI) to agree. Select a
-        coin to inspect its readings.
+        {failed
+          ? "Price crossed a prior 20-bar extreme and closed back inside the range on elevated volume. A reclaimed low goes on the bullish side and a rejected high on the bearish side."
+          : filter === "Breakouts"
+            ? "Breakouts and breakdowns require all six checks, including a close outside the prior 20 candles and ADX above 25."
+            : "Each match met the four momentum conditions on this timeframe. Select a market to check the other timeframes."}{" "}
+        {sort === "EMA distance"
+          ? "Closest to EMA 9 first, measured in average true ranges."
+          : "Highest " + sort.toLowerCase() + " first."}
       </p>
     </section>
+  );
+}
+export default memo(function SignalScan(props: Props) {
+  const [filter, setFilter] = useState<ScanFilter>("Momentum");
+  const [sort, setSort] = useState<ScanSort>("Relative volume");
+  const [starred, setStarred] = useState(false);
+  return (
+    <ScanResults
+      key={props.minutes}
+      {...props}
+      {...{ filter, setFilter, sort, setSort, starred, setStarred }}
+    />
   );
 });

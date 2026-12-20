@@ -1,0 +1,200 @@
+{
+  "markets": 21,
+  "hold": 3,
+  "cost": 10,
+  "start": "2025-12-01",
+  "split": "2026-09-01",
+  "end": "2026-11-30",
+  "gaps": 0,
+  "rows": [
+    {
+      "minutes": 5,
+      "earlier": [
+        {
+          "rule": "Momentum",
+          "count": 146471,
+          "hits": 62553,
+          "netHits": 44764,
+          "meanBps": -10.38
+        },
+        {
+          "rule": "Breakout",
+          "count": 33336,
+          "hits": 14292,
+          "netHits": 10755,
+          "meanBps": -10.31
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 58007,
+          "hits": 24825,
+          "netHits": 17580,
+          "meanBps": -10.56
+        },
+        {
+          "rule": "Failed break",
+          "count": 23958,
+          "hits": 11737,
+          "netHits": 8312,
+          "meanBps": -10.35
+        }
+      ],
+      "later": [
+        {
+          "rule": "Momentum",
+          "count": 48707,
+          "hits": 20811,
+          "netHits": 15251,
+          "meanBps": -10.99
+        },
+        {
+          "rule": "Breakout",
+          "count": 10931,
+          "hits": 4629,
+          "netHits": 3404,
+          "meanBps": -9.57
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 19809,
+          "hits": 8500,
+          "netHits": 6166,
+          "meanBps": -11.44
+        },
+        {
+          "rule": "Failed break",
+          "count": 8465,
+          "hits": 4255,
+          "netHits": 3138,
+          "meanBps": -10.89
+        }
+      ]
+    },
+    {
+      "minutes": 15,
+      "earlier": [
+        {
+          "rule": "Momentum",
+          "count": 49938,
+          "hits": 21893,
+          "netHits": 18384,
+          "meanBps": -10.96
+        },
+        {
+          "rule": "Breakout",
+          "count": 11866,
+          "hits": 5150,
+          "netHits": 4400,
+          "meanBps": -10.63
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 20529,
+          "hits": 9110,
+          "netHits": 7614,
+          "meanBps": -10.07
+        },
+        {
+          "rule": "Failed break",
+          "count": 9228,
+          "hits": 4661,
+          "netHits": 3845,
+          "meanBps": -9.48
+        }
+      ],
+      "later": [
+        {
+          "rule": "Momentum",
+          "count": 16451,
+          "hits": 7503,
+          "netHits": 6312,
+          "meanBps": -8.6
+        },
+        {
+          "rule": "Breakout",
+          "count": 3740,
+          "hits": 1679,
+          "netHits": 1436,
+          "meanBps": -7.78
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 6830,
+          "hits": 3139,
+          "netHits": 2624,
+          "meanBps": -10.1
+        },
+        {
+          "rule": "Failed break",
+          "count": 3212,
+          "hits": 1577,
+          "netHits": 1324,
+          "meanBps": -12.03
+        }
+      ]
+    },
+    {
+      "minutes": 60,
+      "earlier": [
+        {
+          "rule": "Momentum",
+          "count": 12343,
+          "hits": 5601,
+          "netHits": 5146,
+          "meanBps": -11.54
+        },
+        {
+          "rule": "Breakout",
+          "count": 3069,
+          "hits": 1414,
+          "netHits": 1314,
+          "meanBps": -6.19
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 5162,
+          "hits": 2386,
+          "netHits": 2180,
+          "meanBps": -14.5
+        },
+        {
+          "rule": "Failed break",
+          "count": 2344,
+          "hits": 1208,
+          "netHits": 1122,
+          "meanBps": -6.22
+        }
+      ],
+      "later": [
+        {
+          "rule": "Momentum",
+          "count": 4119,
+          "hits": 1827,
+          "netHits": 1695,
+          "meanBps": -14.57
+        },
+        {
+          "rule": "Breakout",
+          "count": 1085,
+          "hits": 432,
+          "netHits": 401,
+          "meanBps": -26.81
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 1654,
+          "hits": 764,
+          "netHits": 704,
+          "meanBps": -6.1
+        },
+        {
+          "rule": "Failed break",
+          "count": 774,
+          "hits": 386,
+          "netHits": 351,
+          "meanBps": -10.65
+        }
+      ]
+    }
+  ]
+}

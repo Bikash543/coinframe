@@ -93,7 +93,10 @@ test("duplicate and conflicting settings are explicit errors", () => {
     assert.throws(() => extractSettings(text), /more than once/);
   }
   for (const text of ["TP 4%. RR 1:2", "R:R 1:2, Take Profit 4%"]) {
-    assert.throws(() => extractSettings(text), /either a take-profit percentage or a risk\/reward ratio/);
+    assert.throws(
+      () => extractSettings(text),
+      /either a take-profit percentage or a risk\/reward ratio/,
+    );
   }
 });
 test("recognizes plain language stops and targets without losing AND in comparisons", () => {
@@ -104,4 +107,40 @@ test("recognizes plain language stops and targets without losing AND in comparis
   assert.equal(parseStrategy(rules).entry.length, 2);
   const conditional = "Buy if RSI < 30 with a stop loss of 1% only if price falls.";
   assert.deepEqual(extractSettings(conditional), { rules: conditional, settings: {} });
+});
+
+test("explicit slippage in basis points survives prompt extraction", () => {
+  for (const [text, expected] of [
+    ["Slippage: 5 bps", "5"],
+    ["Slippage per side 1 bp", "1"],
+    ["Slippage 0bps per side", "0"],
+    ["- **Slippage:** 100 basis points", "100"],
+    ["5 bps slippage", "5"],
+  ]) {
+    const rules = "Long if volume > SMA(volume, 20) and high > highest(50).";
+    const result = extractSettings(rules + "\n" + text + ", Fee 0.2% per side");
+    assert.deepEqual(result.settings, { slippageBps: expected, fee: "0.2" });
+    assert.equal(result.rules, rules);
+    assert.equal(parseStrategy(result.rules).entry.length, 2);
+  }
+  const result = extractSettings("Buy if ATR(14) > 50 with slippage of 3 bps and fee of 0.1%.");
+  assert.deepEqual(result.settings, { slippageBps: "3", fee: "0.1" });
+  assert.equal(parseStrategy(result.rules).entry.length, 1);
+});
+
+test("ambiguous slippage cannot be silently applied", () => {
+  for (const value of [
+    "-1 bps",
+    "1.5 bps",
+    "10",
+    "0.05%",
+    "5 bps if volume rises",
+    "5 bps round trip",
+  ]) {
+    const text = "Long if high > 50.\nSlippage: " + value;
+    assert.deepEqual(extractSettings(text), { rules: text, settings: {} });
+    assert.throws(() => parseStrategy(text), /slippage/);
+  }
+  assert.throws(() => extractSettings("Slippage 101 bps"), /100 bps/);
+  assert.throws(() => extractSettings("Slippage 3 bps, Slippage 5 bps"), /more than once/);
 });

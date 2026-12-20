@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { compareMarkets, matchMarkets, spans } from "../src/features/marketComparison.ts";
 const end = 1800000000;
 const candles = (price, step, count) =>
-  Array.from({ length: count + 2 }, (_, i) => ({ time: end - (count + 1 - i) * step, close: price + i }));
+  Array.from({ length: count + 2 }, (_, i) => ({
+    time: end - (count + 1 - i) * step,
+    close: price + i,
+  }));
 test("comparisons use the same confirmed closes and exclude the developing candle", () => {
   for (const [span, { minutes, count }] of Object.entries(spans)) {
     const step = minutes * 60;
@@ -44,4 +47,28 @@ test("pair, partial name and watchlist searches keep the best match first", () =
   assert.deepEqual(matchMarkets("bitc", pairs, names), ["BTC"]);
   assert.deepEqual(matchMarkets("", pairs, names, ["XBT"]), ["XBT", "BTCT", "ETH", "BTC"]);
   assert.deepEqual(matchMarkets("abcd", pairs, names), []);
+});
+
+test("provisional and conflicting closes are gaps and hide unreliable ranges", () => {
+  const rows = candles(50, 900, 96);
+  rows[9].closed = false;
+  rows.push({ ...rows[25], close: 99 });
+  const line = compareMarkets({ TEST: rows }, "24h", end * 1000).lines[0];
+  assert.equal(line.gaps, 2);
+  assert.equal(line.prices[9], null);
+  assert.equal(line.prices[25], null);
+  assert.equal(line.high, null);
+  assert.equal(line.low, null);
+  assert.equal(line.drawdown, null);
+  assert.notEqual(line.change, null);
+});
+test("drawdown uses earlier peaks and excludes the unclosed candle", () => {
+  const rows = candles(100, 900, 96);
+  rows[10].close = 200;
+  rows[11].close = 100;
+  rows.at(-1).close = 0.01;
+  const line = compareMarkets({ TEST: rows }, "24h", end * 1000).lines[0];
+  assert.equal(line.drawdown, -50);
+  assert.equal(line.high, 100);
+  assert.equal(line.low, 0);
 });

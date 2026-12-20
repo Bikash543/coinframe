@@ -10,12 +10,14 @@ export type TestSettings = {
   stop: number;
   reward: number;
   fee: number;
+  slippageBps?: number;
 };
 
 export type BacktestResult = {
   cash: number;
   drawdown: number;
   fees: number;
+  slippageCost: number; // Already reflected in fill prices and P&L.
   trades: {
     from: number;
     to: number;
@@ -33,7 +35,7 @@ export type BacktestResult = {
 type Reader = (index: number) => number;
 
 function validate(settings: TestSettings, side: Strategy["side"], minutes: number) {
-  const { start, end, balance, leverage, risk, stop, reward, fee } = settings;
+  const { start, end, balance, leverage, risk, stop, reward, fee, slippageBps = 0 } = settings;
   if (
     !Number.isSafeInteger(minutes) ||
     minutes < 1 ||
@@ -59,6 +61,8 @@ function validate(settings: TestSettings, side: Strategy["side"], minutes: numbe
     throw Error("Choose a positive reward multiple that leaves a positive target price.");
   if (!Number.isFinite(fee) || fee < 0 || fee > 5)
     throw Error("Fees must be between 0% and 5% per side.");
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100)
+    throw Error("Use 0 to 100 whole basis points of slippage per market fill.");
   if (side !== "Long" && side !== "Short") throw Error("Choose a long or short strategy.");
 }
 
@@ -68,6 +72,7 @@ function windowBars(bars: Candle[], start: number, end: number, step: number) {
   for (const b of bars) {
     if (b.time + step > end) break;
     if (
+      b.closed === false ||
       !Number.isSafeInteger(b.time) ||
       b.time < 0 ||
       (length && b.time - bars[length - 1].time !== step) ||
@@ -81,7 +86,8 @@ function windowBars(bars: Candle[], start: number, end: number, step: number) {
     if (first < 0 && b.time >= start) first = length;
     length++;
   }
-  if (first < 0 || length - first < 2) throw Error("Select a period with at least two complete candles.");
+  if (first < 0 || length - first < 2)
+    throw Error("Select a period with at least two complete candles.");
   if (bars[first].time - start >= step || end - bars[length - 1].time >= 2 * step)
     throw Error("Market history does not cover the requested period.");
   return { first, length };
@@ -112,6 +118,17 @@ function indicator(bars: Candle[], length: number, kind: string, period: number)
   const values = new Float64Array(length).fill(NaN);
   if (kind === "highest" || kind === "lowest") {
     channel(bars, period, kind === "highest", values);
+  } else if (kind === "atr") {
+    // Wilder ATR seeds with the first n true ranges. Account for opening
+    // gaps using the previous close, except on the first available bar.
+    let average = 0;
+    for (let i = 0; i < length; i++) {
+      const { high, low } = bars[i];
+      const previous = i ? bars[i - 1].close : low;
+      const range = Math.max(high, previous) - Math.min(low, previous);
+      average += (range - average) / Math.min(i + 1, period);
+      if (i + 1 >= period) values[i] = average;
+    }
   } else if (kind === "rsi") {
     let gain = 0,
       loss = 0;
@@ -122,15 +139,16 @@ function indicator(bars: Candle[], length: number, kind: string, period: number)
       loss += (Math.max(-move, 0) - loss) / n;
       if (i >= period) values[i] = gain + loss === 0 ? 50 : (100 * gain) / (gain + loss);
     }
-  } else if (kind === "sma" || kind === "ema") {
+  } else if (kind === "sma" || kind === "ema" || kind === "volumesma") {
+    const field = kind === "volumesma" ? "volume" : "close";
     let sum = 0;
     const alpha = 2 / (period + 1);
     for (let i = 0; i < length; i++) {
       if (i >= period && kind === "ema") {
         values[i] = values[i - 1] + (bars[i].close - values[i - 1]) * alpha;
       } else {
-        sum += bars[i].close;
-        if (i >= period) sum -= bars[i - period].close;
+        sum += bars[i][field];
+        if (i >= period) sum -= bars[i - period][field];
         if (i + 1 >= period) values[i] = sum / period;
       }
     }
@@ -141,10 +159,15 @@ function indicator(bars: Candle[], length: number, kind: string, period: number)
 function compile(bars: Candle[], length: number, rules: Strategy) {
   const cache = new Map<string, Float64Array>();
   function read(operand: Operand): Reader {
-    if (operand.kind === "close") return (i) => bars[i].close;
     if (operand.kind === "number") {
       if (!Number.isFinite(operand.value)) throw Error("Use finite rule values.");
       return () => operand.value;
+    }
+    if (!("period" in operand)) {
+      const field = operand.kind;
+      if (!["open", "high", "low", "close", "volume"].includes(field))
+        throw Error("Unsupported candle field.");
+      return (i) => bars[i][field];
     }
     const key = operand.kind + operand.period;
     let values = cache.get(key);
@@ -218,6 +241,43 @@ function compile(bars: Candle[], length: number, rules: Strategy) {
   };
 }
 
+// The risk input sizes the price move before fees. Reserve margin and both fees
+// at liquidation so a gap through the stop cannot overdraw available cash.
+function sizing(settings: TestSettings, side: Strategy["side"], cash: number) {
+  const { leverage, fee, risk, stop } = settings;
+  const d = side === "Long" ? 1 : -1;
+  const cap = cash / (1 / leverage + (fee / 100) * (2 - d / leverage));
+  const desired = cash * (risk / stop);
+  return { amount: Math.min(desired, cap), capped: cap < desired };
+}
+
+// Decimal prices such as 0.11 can differ by one rounding bit from
+// 0.1 + 0.1 * 10%. Count exact touches on both large and sub-cent quotes.
+function reached(price: number, level: number, direction: number) {
+  const tolerance = 8 * Number.EPSILON * Math.max(Math.abs(price), Math.abs(level));
+  return direction * (price - level) >= -tolerance;
+}
+
+export function firstPosition(settings: TestSettings, side: Strategy["side"]) {
+  const size = sizing(settings, side, settings.balance);
+  const d = side === "Long" ? 1 : -1;
+  const stop = settings.stop / 100;
+  const target = stop * settings.reward;
+  const rate = settings.fee / 100;
+  // Stops and targets are relative to the filled entry. If slippage alone
+  // puts the first print through the stop, the exit starts from that print.
+  const slip = (settings.slippageBps ?? 0) / 10000;
+  const openingLoss = slip / (1 + d * slip);
+  const immediateStop = reached(1 - d * openingLoss, 1 - d * stop, -d);
+  const trigger = Math.max(stop, openingLoss);
+  const distance = Math.min(1 / settings.leverage, trigger + slip * (1 - d * trigger));
+  // A profit target is a resting limit. Stop exits are market orders.
+  const loss = size.amount * (distance + rate * (2 - d * distance));
+  const gain = size.amount * (target - rate * (2 + d * target));
+  const netReward = !immediateStop && gain > 0 ? gain / loss : null;
+  return { ...size, loss, gain, netReward, immediateStop };
+}
+
 export function simulate(
   bars: Candle[],
   minutes: number,
@@ -226,26 +286,27 @@ export function simulate(
 ): BacktestResult {
   validate(settings, rules.side, minutes);
   const step = minutes * 60;
-  const { start, end, balance, leverage, risk, stop, reward, fee } = settings;
+  const { start, end, balance, leverage, stop, reward, fee } = settings;
   const { first, length } = windowBars(bars, start, end, step);
   const { enter, leave } = compile(bars, length, rules);
   const d = rules.side === "Long" ? 1 : -1;
   const rate = fee / 100;
+  const slip = (settings.slippageBps ?? 0) / 10000;
   const trades: BacktestResult["trades"] = [];
   const curve = [balance];
   let cash = balance,
     peak = balance,
     fees = 0,
+    slippageCost = 0,
     drawdown = 0;
 
   function open(b: Candle) {
-    const entry = b.open;
+    // Opening fills cannot depend on the later high or low. The modeled
+    // executable quote may differ from the recorded spot prints.
+    const entry = b.open + d * b.open * slip;
     const distance = entry * (stop / 100);
     const liquidation = entry - d * (entry / leverage);
-    // Risk is the loss at the stop before fees. Reserve margin and both fees at
-    // the worst possible exit so even a liquidation gap cannot overdraw cash.
-    const cap = cash / (1 / leverage + rate * (1 + liquidation / entry));
-    const size = Math.min(cash * (risk / stop), cap);
+    const { amount: size } = sizing(settings, rules.side, cash);
     const stopPrice = entry - d * distance;
     const target = entry + d * distance * reward;
     if (
@@ -254,6 +315,7 @@ export function simulate(
       target === entry
     )
       throw Error("Position size or price is outside the supported numeric range.");
+    slippageCost += size * (Math.abs(entry - b.open) / entry);
     return { from: b.time, entry, size, stopPrice, target, liquidation };
   }
 
@@ -262,18 +324,44 @@ export function simulate(
     return p.size * d * ((price - p.entry) / p.entry) - p.size * rate;
   }
 
-  function close(p: Position, exit: number, exitBar: number, reason: string, at: "open" | "close") {
+  function close(
+    p: Position,
+    reference: number,
+    exitBar: number,
+    reason: "Stop loss" | "Take profit" | "Exit rule" | "End of test",
+    at: "open" | "close",
+  ) {
     const to = at === "open" ? exitBar : exitBar + step;
+    const limit = reason === "Take profit";
+    const fill = limit ? reference : reference - d * reference * slip;
+    const liquidated = reached(fill, p.liquidation, -d);
+    const exit = liquidated ? p.liquidation : fill;
+    // A gap through liquidation settles at the isolated loss cap. Only
+    // additional adverse execution up to that cap counts as slippage.
+    slippageCost += p.size * (Math.max(0, d * (reference - exit)) / p.entry);
     const exitFee = p.size * rate * (exit / p.entry);
     const paid = p.size * rate + exitFee;
     const pnl = net(p, exit) - exitFee;
     // Avoid opening another position with a floating-point residue after liquidation.
     const profit = cash + pnl <= Number.EPSILON * cash * 64 ? -cash : pnl;
-    if (!Number.isFinite(paid + fees) || !Number.isFinite(cash + profit))
+    if (
+      !Number.isFinite(paid + fees) ||
+      !Number.isFinite(cash + profit) ||
+      !Number.isFinite(slippageCost)
+    )
       throw Error("Trade value exceeds the supported range.");
     cash += profit;
     fees += paid;
-    trades.push({ from: p.from, to, exitBar, entry: p.entry, exit, profit, fees: paid, reason });
+    trades.push({
+      from: p.from,
+      to,
+      exitBar,
+      entry: p.entry,
+      exit,
+      profit,
+      fees: paid,
+      reason: liquidated ? "Liquidation" : reason,
+    });
   }
 
   function record(equity: number) {
@@ -288,19 +376,18 @@ export function simulate(
     const b = bars[i];
     // Signals must come from eligible closed bars, never the warm-up or the fill bar.
     const leaveAtOpen = i > first && held && leave(i - 1);
-    if (!held && i > first && cash > 0 && enter(i - 1)) held = open(b);
+    if (!held && i > first && cash > 0 && b.volume > 0 && enter(i - 1)) held = open(b);
     if (held) {
       const p = held;
       const adverse = d === 1 ? b.low : b.high;
       const favorable = d === 1 ? b.high : b.low;
       // Resolve observable opening gaps before intrabar touches. Favorable gaps
       // still receive the target, and a bar touching both levels hits the stop first.
-      if (d * (b.open - p.liquidation) <= 0) close(p, p.liquidation, b.time, "Liquidation", "open");
-      else if (d * (b.open - p.stopPrice) <= 0) close(p, b.open, b.time, "Stop loss", "open");
-      else if (d * (b.open - p.target) >= 0) close(p, p.target, b.time, "Take profit", "open");
+      if (reached(b.open, p.stopPrice, -d)) close(p, b.open, b.time, "Stop loss", "open");
+      else if (reached(b.open, p.target, d)) close(p, p.target, b.time, "Take profit", "open");
       else if (leaveAtOpen) close(p, b.open, b.time, "Exit rule", "open");
-      else if (d * (adverse - p.stopPrice) <= 0) close(p, p.stopPrice, b.time, "Stop loss", "close");
-      else if (d * (favorable - p.target) >= 0) close(p, p.target, b.time, "Take profit", "close");
+      else if (reached(adverse, p.stopPrice, -d)) close(p, p.stopPrice, b.time, "Stop loss", "close");
+      else if (reached(favorable, p.target, d)) close(p, p.target, b.time, "Take profit", "close");
       else if (i === length - 1) close(p, b.close, b.time, "End of test", "close");
       else {
         record(cash + net(p, b.close));
@@ -310,5 +397,5 @@ export function simulate(
     }
     record(cash);
   }
-  return { cash, drawdown, fees, trades, curve, count: length - first };
+  return { cash, drawdown, fees, slippageCost, trades, curve, count: length - first };
 }

@@ -4,12 +4,12 @@ html[data-theme="dark"] {
   --ink: #eef4fd;
   --body: #cad6e7;
   --muted: #a0b0c6;
-  --blue: #80baff;
+  --blue: #82baff;
   --green: #42d7aa;
   --red: #ff8493;
   --amber: #f4c16c;
-  --line: #27364a;
-  --surface: #131d2b;
+  --line: #27374d;
+  --surface: #101c2e;
   --soft: #1d2a3c;
   --field: #0e1725;
   --outline: #394c64;
@@ -19,7 +19,7 @@ html[data-theme="dark"] {
   --loss-soft: #432631;
   --amber-soft: #3d3221;
 
-  background: #0b121e;
+  background: #080f1d;
   color: var(--ink);
   scrollbar-color: #485d77 transparent;
 

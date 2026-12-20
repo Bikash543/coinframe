@@ -1,17 +1,15 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  CalendarRange,
+  ChevronLeft,
+  ChevronRight,
   Check,
   CircleAlert,
   ClipboardCopy,
-  Database,
-  FlaskConical,
+  Download,
   LockKeyhole,
   Play,
-  SlidersHorizontal,
-  TextCursorInput,
 } from "lucide-react";
 import { archives, localMarkets, remoteMarkets, isLocalMarket } from "./historyCatalog";
 import { INTERVALS } from "@/lib/market";
@@ -19,9 +17,19 @@ import { price } from "@/lib/format";
 import { accountToken } from "./WatchAccount";
 import { extractSettings } from "./promptSettings";
 import { describeStrategy, parseStrategy } from "./strategyText";
-import { lastFreeDay, rangeFor, validateRequest, type TestRequest } from "./testWindow";
+import { strategyWarmup } from "./strategyWarmup";
+import {
+  adjacentWindow,
+  dayTime,
+  lastFreeDay,
+  rangeFor,
+  validateRequest,
+  type TestRequest,
+} from "./testWindow";
 import { runHistoricalTest } from "./runHistoricalTest";
-import type { Report } from "./backtestReport";
+import { firstPosition } from "./backtestEngine";
+import { tradesCsv, type Report } from "./backtestReport";
+import { Performance, type CompletedRun, downloadFile, TestLibrary } from "./TestResults";
 import MarketChart from "./MarketChart";
 import s from "./tester.module.css";
 import t from "./trading.module.css";
@@ -29,6 +37,10 @@ import t from "./trading.module.css";
 const templates = {
   "EMA + RSI":
     "Go long when EMA(9) crosses above EMA(21) and RSI(14) is above 55. Exit when EMA(9) crosses below EMA(21).",
+  "Volume breakout":
+    "Go long when close > highest(20) and volume > volumeSMA(20). Exit when close < EMA(10).",
+  "ATR breakdown":
+    "Go short when low < lowest(12) and close < open and ATR(14) > ATR(50). Exit when high > EMA(20).",
   "Plain English":
     "If RSI drops below 30, go long. Sell when RSI is overbought or the price falls below EMA(50).",
   "With settings":
@@ -40,7 +52,7 @@ const templates = {
 const instructions = `Convert my idea into Coinframe strategy text. Return plain text, with no code or explanation.
 Line 1: Go long when <condition>. OR Go short when <condition>.
 Line 2 (optional): Exit when <condition>.
-Use one direction. Join up to eight comparisons per rule with AND or OR. Use parentheses to group alternatives. Use close, numbers, EMA(n), SMA(n), RSI(n), highest(n) or lowest(n). n is an integer from 2 to 500. Highest and lowest refer to prior candles. Compare using >, <, >=, <=, crosses above, crosses below. Only include settings I specify, on separate lines. Supported formats include Market: BTC/USDT, Timeframe: 1h, Balance: 10000 USDT, Leverage: 2x, Risk: 1%, Stop loss: 2%, Take profit: 4% or R:R 1:2, Fee per side: 0.1%. I choose dates separately. Ask me to clarify if rules are ambiguous or unsupported. Never silently replace a rule.
+Use one direction. Join up to eight comparisons per rule with AND or OR. Use parentheses to group alternatives. Use open, high, low, close, volume, volumeSMA(n), ATR(n), numbers, EMA(n), SMA(n), RSI(n), highest(n) or lowest(n). Compare volume only to volume, volumeSMA or numbers. n is an integer from 2 to 500. Highest and lowest refer to prior candles. Compare using >, <, >=, <=, crosses above, crosses below. Only include settings I specify, on separate lines. Supported formats include Market: BTC/USDT, Timeframe: 1h, Balance: 10000 USDT, Leverage: 2x, Risk: 1%, Stop loss: 2%, Take profit: 4% or R:R 1:2, Fee per side: 0.1%, Slippage: 5 bps. I choose dates separately. Ask me to clarify if rules are ambiguous or unsupported. Never silently replace a rule.
 Example: ${templates["EMA + RSI"]}
 My idea: `;
 const sources = [...localMarkets, ...remoteMarkets];
@@ -49,12 +61,16 @@ const marketOptions = (
   <>
     <optgroup label={"Bundled · " + localMarkets.length}>
       {localMarkets.map((coin) => (
-        <option key={coin} value={coin}>{coin}/USDT</option>
+        <option key={coin} value={coin}>
+          {coin}/USDT
+        </option>
       ))}
     </optgroup>
     <optgroup label={"On demand · " + remoteMarkets.length}>
       {remoteMarkets.map((coin) => (
-        <option key={coin} value={coin}>{coin}/USDT</option>
+        <option key={coin} value={coin}>
+          {coin}/USDT
+        </option>
       ))}
     </optgroup>
   </>
@@ -71,7 +87,15 @@ const label = (iso: string) =>
     timeZone: "UTC",
   });
 const tone = (n: number) => (n > 0 ? "positive" : n < 0 ? "negative" : "");
-const defaults = { balance: "10000", leverage: "2", risk: "1", stop: "2", reward: "2", fee: "0.10" };
+const defaults = {
+  balance: "10000",
+  leverage: "2",
+  risk: "1",
+  stop: "2",
+  reward: "2",
+  fee: "0.10",
+  slippageBps: "0",
+};
 
 // Pasted settings are suggestions until the user explicitly applies them.
 function prepare(input: TestRequest) {
@@ -107,9 +131,11 @@ function prepare(input: TestRequest) {
     fields.leverage && fields.leverage + "× leverage",
     fields.risk && fields.risk + "% risk per trade",
     fields.fee && fields.fee + "% fee per side",
+    fields.slippageBps && fields.slippageBps + " bps slippage",
     fields.stop && fields.stop + "% stop",
     fields.reward && "1:" + Number(request.reward.toPrecision(8)) + " risk/reward",
-    (fields.reward || fields.stop) && Number((request.stop * request.reward).toPrecision(8)) + "% target",
+    (fields.reward || fields.stop) &&
+      Number((request.stop * request.reward).toPrecision(8)) + "% target",
   ].filter(Boolean);
   return { request, changes: { symbol, minutes, fields, text: rules, summary: notes.join(" · ") } };
 }
@@ -121,101 +147,27 @@ function preview(raw: TestRequest, premium: boolean) {
     const rules = describeStrategy(strategy);
     try {
       const settings = validateRequest(input, archives[input.symbol as keyof typeof archives], premium);
-      const { balance, leverage, stop, reward, fee, risk } = settings;
-      const short = strategy.side === "Short";
-      if (short && stop * reward >= 100)
+      if (strategy.side === "Short" && settings.stop * settings.reward >= 100)
         throw Error("Reduce the reward or stop distance so the short target stays above zero.");
-      const cap = balance / (1 / leverage + (fee / 100) * (2 + (short ? 1 : -1) / leverage));
-      const desired = (balance * risk) / stop;
-      const amount = Math.min(desired, cap);
-      return {
-        rules,
-        changes,
-        problem: "",
-        plan: {
-          loss: (amount * stop) / 100,
-          gain: (amount * stop * reward) / 100,
-          amount,
-          capped: cap < desired,
-        },
-      };
+      const { warning } = strategyWarmup(
+        strategy,
+        input.minutes,
+        settings.start,
+        settings.end,
+        dayTime(archives[input.symbol as keyof typeof archives].start),
+      );
+      const plan = firstPosition(settings, strategy.side);
+      if (plan.immediateStop)
+        throw Error(
+          "Entry slippage would trigger the stop immediately. Increase the stop distance or lower slippage.",
+        );
+      return { rules, changes, problem: "", plan, warning };
     } catch (e) {
       return { rules, problem: e instanceof Error ? e.message : "Check the settings." };
     }
   } catch (e) {
     return { rules: "", problem: e instanceof Error ? e.message : "Check the entry and exit." };
   }
-}
-
-function Overview({ report, start }: { report: Report; start: number }) {
-  const { curve, low, high, total, cash, fees, wins, drawdown } = report;
-  const delta = cash - start;
-  const points = curve
-    .map((n, i) =>
-      [(i / (curve.length - 1)) * 720, high === low ? 60 : 112 - ((n - low) / (high - low)) * 104].join(
-        ",",
-      ),
-    )
-    .join(" ");
-  return (
-    <div className={s.overview}>
-      <div className={s.heading}>
-        <div>
-          <span>Final balance · USDT</span>
-          <h2>{money(cash)}</h2>
-        </div>
-        <div className={s.return}>
-          <b className={tone(delta)}>{signed((100 * delta) / start)}%</b>
-          <span>{signed(delta)} USDT net</span>
-        </div>
-      </div>
-      <svg
-        viewBox="0 0 720 120"
-        className={s.equity}
-        role="img"
-        aria-label={"Equity from " + money(low) + " to " + money(high) + " USDT"}
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <linearGradient id="equityFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="currentColor" stopOpacity=".19" />
-            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {[8, 60, 112].map((y) => (
-          <line key={y} x1="0" y1={y} x2="720" y2={y} stroke="var(--line)" strokeDasharray="4 4" />
-        ))}
-        <polygon points={"0,120 " + points + " 720,120"} fill="url(#equityFill)" />
-        <polyline
-          points={points}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-      <div className={s.figures}>
-        <div>
-          Trades<b>{total.toLocaleString("en-US")}</b>
-        </div>
-        <div>
-          Win rate<b>{total ? money((100 * wins) / total) + "%" : "—"}</b>
-        </div>
-        <div>
-          Drawdown<b>{money(drawdown * 100)}%</b>
-        </div>
-        <div>
-          Fees · USDT<b>{money(fees)}</b>
-        </div>
-      </div>
-      {!total && (
-        <p className={t.note}>
-          No trades. Check the entry conditions and whether the archive has enough candles for the
-          indicator periods.
-        </p>
-      )}
-    </div>
-  );
 }
 
 function TradeReview({
@@ -229,6 +181,21 @@ function TradeReview({
 }) {
   const [page, setPage] = useState(0);
   const { trades, side, candles, total } = report;
+  const [filter, setFilter] = useState("All");
+  const [exit, setExit] = useState("");
+  const visible = trades.filter(
+    (row) =>
+      (!exit || row.reason === exit) &&
+      (filter === "All" || (filter === "Win" ? row.profit > 0 : row.profit < 0)),
+  );
+  const changeFilter = (value: string) => {
+    setPage(0);
+    setFilter(value);
+  };
+  const changeExit = (value: string) => {
+    setPage(0);
+    setExit(value);
+  };
   const markers = useMemo(
     () => ({
       levels: [],
@@ -253,7 +220,7 @@ function TradeReview({
           </span>
         </div>
         <MarketChart
-          owner={owner}
+          owner={"backtest:" + owner}
           symbol={request.symbol}
           interval={request.minutes}
           candles={candles}
@@ -274,49 +241,86 @@ function TradeReview({
           <p className={t.note}>No orders were filled in this window.</p>
         ) : (
           <>
-            <div className={t.scroll}>
-              <table>
-                <thead>
-                  <tr>
-                    {[
-                      "Entry (UTC)",
-                      "Exit (UTC)",
-                      "Entry price",
-                      "Exit price",
-                      "Reason",
-                      "Fees",
-                      "Net P&L (USDT)",
-                    ].map((c) => (
-                      <th key={c}>{c}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {trades.slice(offset, offset + 25).map((trade) => (
-                    <tr key={trade.from}>
-                      <td>{date(trade.from)}</td>
-                      <td>{date(trade.to)}</td>
-                      <td>{price(trade.entry)}</td>
-                      <td>{price(trade.exit)}</td>
-                      <td>{trade.reason}</td>
-                      <td>{money(trade.fees)}</td>
-                      <td className={tone(trade.profit)}>{signed(trade.profit)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className={s.toolbar}>
+              <div role="group" aria-label="Trade outcome" className={s.examples}>
+                {["All", "Win", "Loss"].map((v) => (
+                  <button
+                    type="button"
+                    key={v}
+                    aria-pressed={filter === v}
+                    onClick={() => changeFilter(v)}
+                  >
+                    {v === "Win" ? "Wins" : v === "Loss" ? "Losses" : "All trades"}
+                  </button>
+                ))}
+              </div>
+              <select
+                aria-label="Filter by exit"
+                value={exit}
+                onChange={(e) => changeExit(e.target.value)}
+              >
+                <option value="">All exits</option>
+                {[...new Set(trades.map((row) => row.reason))].map((reason) => (
+                  <option key={reason}>{reason}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className={s.copy}
+                disabled={!visible.length}
+                onClick={() => downloadFile(request, "csv", tradesCsv(visible, side))}
+              >
+                <Download size={14} /> Export {visible.length}{" "}
+                {visible.length === 1 ? "trade" : "trades"}
+              </button>
             </div>
-            {trades.length > 25 && (
+            {!visible.length ? (
+              <p className={t.note}>No trades match both filters.</p>
+            ) : (
+              <div className={t.scroll} role="region" aria-label="Backtest trades" tabIndex={0}>
+                <table>
+                  <thead>
+                    <tr>
+                      {[
+                        "Entry (UTC)",
+                        "Exit (UTC)",
+                        "Entry price",
+                        "Exit price",
+                        "Reason",
+                        "Fees",
+                        "Net P&L (USDT)",
+                      ].map((c) => (
+                        <th key={c}>{c}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visible.slice(offset, offset + 25).map((trade) => (
+                      <tr key={trade.from}>
+                        <td>{date(trade.from)}</td>
+                        <td>{date(trade.to)}</td>
+                        <td>{price(trade.entry)}</td>
+                        <td>{price(trade.exit)}</td>
+                        <td>{trade.reason}</td>
+                        <td>{money(trade.fees)}</td>
+                        <td className={tone(trade.profit)}>{signed(trade.profit)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {visible.length > 25 && (
               <div className={t.row}>
                 <button className={t.outline} disabled={!page} onClick={() => setPage(page - 1)}>
                   Newer
                 </button>
                 <span>
-                  {offset + 1}–{Math.min(offset + 25, trades.length)} of {trades.length}
+                  {offset + 1}–{Math.min(offset + 25, visible.length)} of {visible.length}
                 </span>
                 <button
                   className={t.outline}
-                  disabled={offset + 25 >= trades.length}
+                  disabled={offset + 25 >= visible.length}
                   onClick={() => setPage(page + 1)}
                 >
                   Older
@@ -330,17 +334,22 @@ function TradeReview({
   );
 }
 
-type Props = { owner: string; premium: boolean; initialSymbol: string };
-export default function StrategyTester({ owner, premium, initialSymbol }: Props) {
+type Props = { owner: string; premium: boolean; initialSymbol: string; initialMinutes: number };
+export default function StrategyTester({ owner, premium, initialSymbol, initialMinutes }: Props) {
   const [symbol, setSymbol] = useState(
     () => sources.find((coin) => coin === initialSymbol) ?? sources[0],
   );
-  const [missing, setMissing] = useState(() => Object.hasOwn(archives, initialSymbol) ? "" : initialSymbol);
-  const [minutes, setMinutes] = useState(60);
+  const [missing, setMissing] = useState(() =>
+    Object.hasOwn(archives, initialSymbol) ? "" : initialSymbol,
+  );
+  const [minutes, setMinutes] = useState(INTERVALS.has(initialMinutes) ? initialMinutes : 60);
   const [dates, setDates] = useState(() => rangeFor(archives[symbol], 3));
   const [values, setValues] = useState(defaults);
   const [text, setText] = useState(templates["EMA + RSI"]);
-  const [result, setResult] = useState<Report>();
+  const [result, setResult] = useState<CompletedRun>();
+  const [previous, setPrevious] = useState<CompletedRun>();
+  const output = useRef<HTMLDivElement>(null);
+  const editor = useRef<HTMLFormElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copy, setCopy] = useState<"Copy prompt" | "Copied" | "Select text below">("Copy prompt");
@@ -361,18 +370,43 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
       stop: +values.stop,
       reward: +values.reward,
       fee: values.fee.trim() ? +values.fee : NaN,
+      slippageBps: values.slippageBps.trim() ? +values.slippageBps : NaN,
     }),
     [dates, minutes, symbol, text, values],
   );
-  const { rules, problem, plan, changes } = useMemo(() => preview(request, premium), [request, premium]);
+  const { rules, problem, plan, changes, warning } = useMemo(
+    () => preview(request, premium),
+    [request, premium],
+  );
   const currentTarget = request.stop * request.reward;
+  const priorWindow = adjacentWindow(dates, archive, premium, -1);
+  const nextWindow = adjacentWindow(dates, archive, premium, 1);
   const maxEnd =
     dates.start && !premium && /^20\d\d-\d\d-\d\d$/.test(dates.start)
       ? [lastFreeDay(dates.start), archive.end].sort()[0]
       : archive.end;
   function clear() {
-    setResult(undefined);
     setError("");
+  }
+  function restore(saved: TestRequest) {
+    const coin = sources.find((c) => c === saved.symbol);
+    if (!coin || busy) return;
+    setMissing("");
+    setSymbol(coin);
+    setMinutes(saved.minutes);
+    setText(saved.text);
+    setDates({ start: saved.start, end: saved.end });
+    setValues({
+      balance: String(saved.balance),
+      leverage: String(saved.leverage),
+      risk: String(saved.risk),
+      stop: String(saved.stop),
+      reward: String(saved.reward),
+      fee: String(saved.fee),
+      slippageBps: String(saved.slippageBps ?? 0),
+    });
+    clear();
+    editor.current?.scrollIntoView({ block: "start" });
   }
   function market(next: typeof symbol) {
     clear();
@@ -390,7 +424,7 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
           <input
             type="number"
             inputMode="decimal"
-            step="any"
+            step={key === "slippageBps" ? "1" : "any"}
             min={min}
             max={max}
             required
@@ -414,8 +448,14 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
     try {
       const token = await accountToken(owner);
       const response = await runHistoricalTest(token, request);
-      if (response.report) setResult(response.report);
-      else setError(response.error);
+      if (response.report) {
+        setPrevious(result);
+        setResult({ request, report: response.report, id: Date.now() });
+        requestAnimationFrame(() => {
+          output.current?.focus({ preventScroll: true });
+          output.current?.scrollIntoView({ block: "start" });
+        });
+      } else setError(response.error);
     } catch {
       setError("Could not complete the test. Check your connection and sign-in, then retry.");
     } finally {
@@ -432,13 +472,12 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
   }
   return (
     <div className={t.wrap}>
-      <form onSubmit={run} className={s.form} aria-label="Strategy backtest">
-        <fieldset className={s.settings} disabled={busy}>
+      <TestLibrary {...{ owner, request, restore, busy }} canSave={!problem && !changes} />
+      <form ref={editor} onSubmit={run} className={s.form} aria-label="Strategy backtest">
+        <fieldset className={s.settings} disabled={busy} aria-labelledby="test-settings">
           <div className={s.heading}>
-            <h2>
-              <SlidersHorizontal size={16} /> Test settings
-            </h2>
-            <span className={s.plan}>{premium ? "Premium" : "Free · 3 months"}</span>
+            <h2 id="test-settings">Test settings</h2>
+            <span>{premium ? "Premium" : "Free · 3 months per test"}</span>
           </div>
           <div className={s.fields}>
             <label className={s.field}>
@@ -470,10 +509,7 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
             </p>
           )}
           <div className={s.source}>
-            <Database size={13} />
-            <span>
-              {local ? "Bundled" : "On demand"} · {label(archive.start)} – {label(archive.end)}
-            </span>
+            {local ? "Bundled" : "On demand"} · {label(archive.start)} – {label(archive.end)} UTC
           </div>
           <div className={s.fields}>
             <label className={s.field}>
@@ -514,7 +550,9 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
                 <button
                   key={n}
                   type="button"
-                  aria-label={n + " month" + (n === 1 ? "" : "s") + (locked ? " · Premium coming soon" : "")}
+                  aria-label={
+                    n + " month" + (n === 1 ? "" : "s") + (locked ? " · Premium coming soon" : "")
+                  }
                   aria-pressed={!locked && dates.start === range.start && dates.end === range.end}
                   disabled={locked}
                   title={locked ? "Premium is coming soon" : "Last " + n + " months in the archive"}
@@ -529,16 +567,44 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
               );
             })}
           </div>
-          <p className={s.hint}>
-            <CalendarRange size={14} />
-            {premium
-              ? "Use any available dates, inclusive in UTC."
-              : "Up to 3 months per test. Premium is coming soon."}
-          </p>
-          <div className={s.separator} />
+          <div className={s.periods} role="group" aria-label="Move test dates">
+            <button
+              type="button"
+              className={s.copy}
+              disabled={!priorWindow}
+              title={
+                priorWindow ? priorWindow.start + " to " + priorWindow.end : "No earlier matching period"
+              }
+              onClick={() => {
+                if (priorWindow) {
+                  clear();
+                  setDates(priorWindow);
+                }
+              }}
+            >
+              <ChevronLeft size={14} /> Previous period
+            </button>
+            <button
+              type="button"
+              className={s.copy}
+              disabled={!nextWindow}
+              title={
+                nextWindow ? nextWindow.start + " to " + nextWindow.end : "No later matching period"
+              }
+              onClick={() => {
+                if (nextWindow) {
+                  clear();
+                  setDates(nextWindow);
+                }
+              }}
+            >
+              Next period <ChevronRight size={14} />
+            </button>
+          </div>
+          <h3 className={s.separator}>Position sizing</h3>
           <div className={s.fields}>
             {field("balance", "Starting balance", "USDT", 0.01, 1e12)}
-            {field("fee", "Fee per side", "%", 0, 5)}
+            {field("risk", "Risk per trade", "%", 0, 100)}
           </div>
           <label className={s.leverage}>
             <span>
@@ -562,9 +628,10 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
             </span>
           </label>
           <div className={s.fields}>
-            {field("risk", "Risk per trade", "%", 0, 100)}
             {field("stop", "Stop distance", "%", 0, 100)}
             {field("reward", "Risk / reward", "", 0, 100)}
+          </div>
+          <div className={s.fields}>
             <div className={s.field}>
               Profit target
               <span className={s.target}>
@@ -573,26 +640,37 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
                   : "—"}
               </span>
             </div>
+            <div className={s.field}>
+              Test length
+              <span className={s.duration}>
+                {dates.start && dates.end && dates.end >= dates.start
+                  ? (
+                      (Date.parse(dates.end) - Date.parse(dates.start) + 86400000) /
+                      (60000 * minutes)
+                    ).toLocaleString("en-US") + " candles"
+                  : "—"}
+              </span>
+            </div>
+          </div>
+          <h3 className={s.separator}>Trading costs</h3>
+          <div className={s.fields}>
+            {field("fee", "Fee per side", "%", 0, 5)}
+            {field("slippageBps", "Slippage per fill", "bps", 0, 100)}
           </div>
           <p className={t.note}>
-            Risk uses your current balance. Entry and exit fees apply to each trade’s value.
+            1 bp is 0.01%. Slippage applies to market fills. Risk sets position size before costs.
           </p>
         </fieldset>
         <div className={s.right}>
-          <fieldset className={s.editor} disabled={busy}>
+          <fieldset className={s.editor} disabled={busy} aria-labelledby="strategy-rules">
             <div className={s.heading}>
-              <h2>
-                <TextCursorInput size={17} />
-                Strategy rules
-              </h2>
+              <h2 id="strategy-rules">Strategy rules</h2>
               <button className={s.copy} type="button" onClick={copyPrompt}>
                 {copy === "Copied" ? <Check size={14} /> : <ClipboardCopy size={14} />}
                 {copy}
               </button>
             </div>
-            <p className={t.note}>
-              Type in plain English or paste rules from an AI assistant. You can include trade settings.
-            </p>
+            <p className={t.note}>Write one entry and an optional exit, or start with an example.</p>
             {copy === "Select text below" && (
               <textarea
                 aria-label="AI prompt template"
@@ -613,7 +691,7 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
               }}
               spellCheck={false}
             />
-            <div className={s.examples}>
+            <div className={s.examples} role="group" aria-label="Example strategies">
               {Object.entries(templates).map(([name, example]) => (
                 <button
                   type="button"
@@ -632,21 +710,28 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
               <summary>Supported rules</summary>
               <p>
                 Start with Buy or Sell, Go long or Go short, or write “If RSI drops below 30, go long.”
-                Add an optional Exit rule. An opposite order closes the trade. Use one direction per test.
+                Add an optional Exit rule. An opposite order closes the trade. Use one direction per
+                test.
               </p>
               <p>
-                Compare price, numbers, EMA, SMA, RSI, highest or lowest using &gt;, &lt;, ≥, ≤, crosses
-                above or crosses below. Periods run from 2 to 500. Highest and lowest use prior candles.
-                RSI defaults to 14, oversold means below 30 and overbought means above 70.
+                Compare open, high, low, close, numbers, EMA, SMA, RSI, ATR, highest or lowest using
+                &gt;, &lt;, ≥, ≤, crosses above or crosses below. Periods run from 2 to 500. Highest and
+                lowest use prior candles. RSI defaults to 14, oversold means below 30 and overbought
+                means above 70.
               </p>
               <p>
-                Join up to eight comparisons per rule. Separate bullets and AND require all conditions. OR
-                allows alternatives. AND is evaluated first. Use parentheses to change the order.
+                Volume counts base units. Compare volume with a number or volumeSMA(20), which includes
+                the current closed candle. ATR(14) measures the average true range in price units using
+                Wilder smoothing.
+              </p>
+              <p>
+                Join up to eight comparisons per rule. Separate bullets and AND require all conditions.
+                OR allows alternatives. AND is evaluated first. Use parentheses to change the order.
               </p>
               <p>
                 Add settings on separate lines or separate them with commas. Try “BTC/USDT, 15m, Balance
-                5000 USDT, Leverage 2x, Risk 1%, SL 2%, TP 4%, Fee 0.1%”. You can replace TP with “R:R
-                1:2”. Choose dates in Test settings.
+                5000 USDT, Leverage 2x, Risk 1%, SL 2%, TP 4%, Fee 0.1%, Slippage 5 bps”. You can replace
+                TP with “R:R 1:2”. Choose dates in Test settings.
               </p>
             </details>
             {changes && (
@@ -671,10 +756,15 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
             {rules && (
               <div className={s.preview}>
                 <span>
-                  <Check size={14} /> Rules to test
+                  <Check size={14} /> Rule preview
                 </span>
                 <p>{rules}</p>
               </div>
+            )}
+            {warning && (
+              <p className={s.hint} role="status">
+                {warning}
+              </p>
             )}
             {(problem || error) && (
               <div className={s.problem} role="alert">
@@ -683,18 +773,23 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
               </div>
             )}
             {plan && !changes && (
-              <div className={s.sizing}>
+              <div className={s.sizing} role="group" aria-label="Estimated first position">
                 <div>
                   First position<b>{money(plan.amount)} USDT</b>
                 </div>
                 <div>
-                  At stop<b className="negative">−{money(plan.loss)} USDT</b>
+                  Net at stop<b className="negative">−{money(plan.loss)} USDT</b>
                 </div>
                 <div>
-                  At target<b className="positive">+{money(plan.gain)} USDT</b>
+                  Net at target<b className={tone(plan.gain)}>{signed(plan.gain)} USDT</b>
                 </div>
                 <small>
-                  Before fees and gaps.{plan.capped ? " Size capped by leverage and reserved fees." : ""}
+                  {plan.netReward === null ? (
+                    <span className="negative">This target does not cover trading fees.</span>
+                  ) : (
+                    "Net risk / reward 1 : " + money(plan.netReward) + " · Assumes no gaps."
+                  )}
+                  {plan.capped ? " Size capped by leverage and reserved fees." : ""}
                 </small>
               </div>
             )}
@@ -703,39 +798,49 @@ export default function StrategyTester({ owner, premium, initialSymbol }: Props)
               {busy ? "Running backtest…" : "Run backtest"}
             </button>
           </fieldset>
-          <section className={s.performance} aria-live="polite">
-            {!result ? (
-              <div className={s.placeholder}>
-                <FlaskConical size={22} />
-                <div>
-                  <b>
-                    {busy
-                      ? local ? "Testing historical candles…" : "Verifying downloaded candles…"
-                      : "Performance"}
-                  </b>
-                  <p>See net return, drawdown, win rate and fees here.</p>
-                </div>
-              </div>
-            ) : (
-              <Overview report={result} start={request.balance} />
-            )}
-          </section>
+          {busy && (
+            <p role="status" className={t.note}>
+              {local ? "Testing historical candles…" : "Verifying downloaded candles…"}
+            </p>
+          )}
         </div>
       </form>
-      {result && <TradeReview report={result} request={request} owner={owner} />}
+      {result && (
+        <div ref={output} className={s.results} tabIndex={-1} aria-label="Completed strategy test">
+          <Performance
+            key={result.id}
+            run={result}
+            previous={previous}
+            restore={restore}
+            busy={busy}
+            edited={Object.keys(request).some(
+              (key) => request[key as keyof TestRequest] !== result.request[key as keyof TestRequest],
+            )}
+          />
+          <TradeReview
+            key={"trades-" + result.id}
+            report={result.report}
+            request={result.request}
+            owner={owner}
+          />
+        </div>
+      )}
       <details className={s.help}>
         <summary>How this simulation works</summary>
         <p>
           Dates include both days in UTC. Bundled markets use saved Binance spot candles. On-demand
-          markets download and check monthly files before testing. Earlier
-          candles can initialize indicators. Signals use closed candles and fill at the next open, one
-          position at a time. The last position closes at the end of the test.
+          markets download and check monthly files before testing. Earlier candles can initialize
+          indicators. Signals use closed candles and fill at the next open, one position at a time. The
+          last position closes at the end of the test.
         </p>
         <p>
           If both targets are touched in a single candle, the stop takes priority. A gap can increase a
           loss up to simulated liquidation. Intrabar exits use the candle’s end time. Drawdown uses
-          closing equity. Funding, maintenance margin and slippage are excluded. No real orders are
-          placed.
+          closing equity. Profit factor divides the sum of net wins by absolute net losses. It needs at
+          least one loss. Save test JSON downloads the rules, settings and full-run summary. CSV exports
+          the filtered trades available in the table. Market fills include your chosen slippage, so they
+          can be outside the recorded candle. Profit targets fill at the limit. Funding and maintenance
+          margin are excluded. No real orders are placed.
         </p>
       </details>
     </div>

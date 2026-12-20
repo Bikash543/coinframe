@@ -1,11 +1,13 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
-import { Menu, X, ArrowUpRight } from "lucide-react";
+import { Menu, X, ArrowUpRight, ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Coin, Spark, Delta } from "./Prices";
+import { freshQuotes } from "./marketTiles";
 import type { Ticker } from "@/lib/market";
-import { price } from "@/lib/format";
+import { coinNames } from "@/lib/sections";
+import { price, short, clock } from "@/lib/format";
 import s from "@/app/landing.module.css";
 
 export function HeaderMenu() {
@@ -58,7 +60,8 @@ export function HeaderMenu() {
         }}
       >
         <Link href="/overview">Markets</Link>
-        <a href="#features">Features</a>
+        <Link href="/signal">Signal</Link>
+        <a href="#features">Trading tools</a>
         <Link href="/news">News</Link>
         <Link href="/login">Log in</Link>
       </div>
@@ -68,6 +71,9 @@ export function HeaderMenu() {
 
 const symbols = ["BTC", "ETH", "SOL", "XRP"];
 export function MarketStrip() {
+  const [selected, setSelected] = useState(symbols[0]);
+  const [attempt, retry] = useState(0);
+  const [now, setNow] = useState(0);
   const [quotes, setQuotes] = useState<Ticker[]>([]);
   const [sparks, setSparks] = useState<Record<string, number[]>>({});
   const [state, setState] = useState<"waiting" | "recent" | "offline">("waiting");
@@ -85,22 +91,19 @@ export function MarketStrip() {
         void fetch("/api/markets/sparks", options)
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
-            if (data?.sparks && !abort.signal.aborted) setSparks(data.sparks);
+            if (!abort.signal.aborted) setSparks(data?.sparks ?? {});
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!abort.signal.aborted) setSparks({});
+          });
       }
       try {
         const res = await fetch("/api/markets?kind=featured", options);
         if (!res.ok) throw Error();
         const { tickers }: { tickers: Ticker[] } = await res.json();
-        const market = tickers.filter(
-          (t) =>
-            symbols.includes(t.symbol) &&
-            Date.now() - t.asOf < 90000 &&
-            t.asOf < Date.now() + 5000 &&
-            t.price > 0 &&
-            Number.isFinite(t.change),
-        );
+        const updated = Date.now();
+        const market = freshQuotes(tickers, updated).filter((t) => symbols.includes(t.symbol));
+        if (!abort.signal.aborted) setNow(updated);
         if (!market.length) throw Error();
         if (!abort.signal.aborted) {
           setQuotes(market);
@@ -118,53 +121,129 @@ export function MarketStrip() {
     }
     const resume = () => {
       clearTimeout(timer);
-      void update();
+      if (!document.hidden) {
+        setNow(Date.now());
+        nextSparks = 0;
+        void update();
+      }
     };
+    const expire = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 5000);
     timer = setTimeout(update, 0);
     document.addEventListener("visibilitychange", resume);
     return () => {
       abort.abort();
+      clearInterval(expire);
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, []);
+  }, [attempt]);
+  const recent = freshQuotes(quotes, now);
+  const current = recent.find((t) => t.symbol === selected);
+  const line =
+    Array.isArray(sparks[selected]) && sparks[selected].every((p) => Number.isFinite(p) && p > 0)
+      ? sparks[selected]
+      : undefined;
+  const latest = recent.length ? Math.max(...recent.map((q) => q.asOf)) : null;
+  const unavailable = state !== "waiting" && !recent.length;
+  const range =
+    current && current.high >= current.price && current.low <= current.price && current.low > 0
+      ? current
+      : null;
   return (
     <section className={s.markets} aria-label="Market snapshot">
       <div className={s.wrap}>
         <div className={s.stripHead}>
-          <span>
-            <i data-status={state} />
-            {state === "offline" ? "Prices unavailable" : "Market snapshot"} <small>24h</small>
+          <h2>Spot markets</h2>
+          <span role="status">
+            <i data-status={unavailable ? "offline" : state} />
+            {unavailable ? "Prices unavailable" : latest ? clock(latest) + " UTC" : "Updating…"}
+            {unavailable && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  setState("waiting");
+                  retry(attempt + 1);
+                }}
+              >
+                Retry
+              </button>
+            )}
           </span>
           <Link href="/overview">
-            All markets <ArrowUpRight size={15} />
+            All markets <ArrowRight size={16} />
           </Link>
         </div>
-        <div className={s.quotes}>
-          {symbols.map((symbol) => {
-            const q = quotes.find((t) => t.symbol === symbol);
-            return (
-              <Link
-                key={symbol}
-                className={s.quote}
-                href={"/overview?market=" + symbol}
-                aria-label={"Open " + symbol + " market"}
-              >
-                <div>
-                  <Coin symbol={symbol} size={24} />
-                  <b>
-                    {symbol}
-                    <span>/USDT</span>
-                  </b>
-                </div>
-                <div>
-                  <strong>{q ? "$" + price(q.price) : "—"}</strong>
-                  {q && <Delta value={q.change} />}
-                </div>
-                {q && <Spark data={sparks[symbol]} down={q.change < 0} />}
+        <div className={s.board}>
+          <div className={s.quotes}>
+            <div className={s.columns}>
+              <span>Asset</span>
+              <span>Price · USDT</span>
+              <span>24h change</span>
+              <span>24h volume</span>
+            </div>
+            {symbols.map((symbol) => {
+              const q = recent.find((t) => t.symbol === symbol);
+              return (
+                <button
+                  key={symbol}
+                  className={s.quote}
+                  aria-pressed={selected === symbol}
+                  aria-controls="spot-chart"
+                  onClick={() => setSelected(symbol)}
+                >
+                  <span>
+                    <Coin symbol={symbol} size={29} />
+                    <b>{coinNames[symbol]}</b>
+                    {coinNames[symbol] !== symbol && <small>{symbol}</small>}
+                  </span>
+                  <strong>{q ? price(q.price) : "—"}</strong>
+                  <span>{q ? <Delta value={q.change} /> : "—"}</span>
+                  <span>{q && Number.isFinite(q.volume) ? short(q.volume) : "—"}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className={s.instrument} id="spot-chart">
+            <div className={s.chartHead}>
+              <h3 aria-live="polite">
+                {selected}/USDT <span>24h</span>
+              </h3>
+              <Link href={"/overview?market=" + selected} aria-label={"Open " + selected + " market"}>
+                Open chart <ArrowUpRight size={15} />
               </Link>
-            );
-          })}
+            </div>
+            <div className={s.plot}>
+              {current && line && line.length > 1 ? (
+                <Spark data={line} down={line[line.length - 1] < line[0]} />
+              ) : (
+                <span>
+                  {state === "waiting"
+                    ? "Loading prices…"
+                    : current
+                      ? "Chart unavailable"
+                      : "No recent " + selected + " price"}
+                </span>
+              )}
+            </div>
+            <div className={s.range}>
+              <span>
+                Low <b>{range ? price(range.low) : "—"}</b>
+              </span>
+              <div>
+                {range && range.high > range.low && (
+                  <i
+                    style={{ left: (100 * (range.price - range.low)) / (range.high - range.low) + "%" }}
+                  />
+                )}
+              </div>
+              <span>
+                High <b>{range ? price(range.high) : "—"}</b>
+              </span>
+            </div>
+          </div>
         </div>
       </div>
     </section>

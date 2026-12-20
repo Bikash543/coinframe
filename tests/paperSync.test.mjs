@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { paperStore } from "../src/features/paperSync.ts";
-import { parseAccount, blank, openPosition, closePosition } from "../src/features/engine.ts";
+import {
+  parseAccount,
+  blank,
+  openPosition,
+  closePosition,
+  adjustFunds,
+  realizedProfit,
+} from "../src/features/engine.ts";
 import { annotate } from "../src/features/journal.ts";
 const id = "acct-a",
   tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -243,4 +250,37 @@ test("a late reply from another tab's previous version cannot take ownership of 
   assert.equal(a.snapshot().status, "conflict");
   assert.equal(a.snapshot().account.balance, 8000);
   assert.equal(cloud.get().account.balance, 9000);
+});
+
+test("custom starting funds survive sync, journal reviews and reload until explicit account reset", async (t) => {
+  const a = openPosition(blank, { symbol: "BTC", price: 100, asOf: 1000 }, 1000, 200, 3, "Long");
+  const b = closePosition(a, a.positions[0].id, { symbol: "BTC", price: 110, asOf: 2000 }, 2000);
+  const reviewed = annotate(b, b.history[0], { note: "previous review", tags: [] });
+  const cloud = server(reviewed);
+  const one = device(cloud.sync);
+  const stop = one.start();
+  await tick();
+  const current = one.snapshot().account;
+  const changed = adjustFunds(current, 1500.55);
+  assert.ok(one.save(current, changed));
+  await tick();
+  assert.equal(cloud.get().account.startingBalance, 1500.55);
+  stop();
+  const reload = device(cloud.sync, one.storage);
+  const other = device(cloud.sync);
+  t.after(reload.start());
+  t.after(other.start());
+  await tick();
+  for (const d of [reload, other]) {
+    const wallet = d.snapshot().account;
+    assert.deepEqual(wallet, changed);
+    assert.equal(realizedProfit(wallet), 60);
+    assert.equal(wallet.history[0].review.note, "previous review");
+  }
+  assert.ok(other.save(other.snapshot().account, blank));
+  await tick();
+  reload.refresh(true);
+  await tick();
+  assert.deepEqual(reload.snapshot().account, blank);
+  assert.equal(realizedProfit(reload.snapshot().account), 0);
 });

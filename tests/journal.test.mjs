@@ -6,6 +6,8 @@ import {
   processQuote,
   closePosition,
   blank,
+  placeOrder,
+  updateExits,
 } from "../src/features/engine.ts";
 import {
   reviewOf,
@@ -14,6 +16,7 @@ import {
   noFilters,
   filteredTrades,
   performanceOf,
+  tradeMetrics,
   journalCsv,
 } from "../src/features/journal.ts";
 const now = 1_800_000_000_000;
@@ -105,4 +108,121 @@ test("retiring an older trade at the 100-close limit also removes its review", (
   assert.equal(closed.history.length, 100);
   assert(!journalCsv(closed.history).includes("Oldest note"));
   assert.equal(annotate(closed, trade, { note: "Changed", tags: [] }), null);
+});
+
+test("net ROI and realized R include leverage and costs once, anchored to pre-edit exits", () => {
+  for (const side of ["Long", "Short"]) {
+    const d = side === "Long" ? 1 : -1;
+    const order = {
+      side,
+      margin: 200,
+      leverage: 5,
+      stopLoss: 100 - 5 * d,
+      takeProfit: 100 + 10 * d,
+      feePct: 0.02,
+      exitFeePct: 0.05,
+    };
+    const opened = placeOrder(blank, quote, now, order);
+    const p = opened.positions[0];
+    const edited = updateExits(opened, p.id, quote, now, { stopLoss: 100 - d, takeProfit: 100 + 4 * d });
+    const fundingPaid = d * 0.25;
+    const finished = processQuote(
+      { ...edited, positions: [{ ...edited.positions[0], fundingPaid }] },
+      { ...quote, price: 100 + 6 * d },
+      now + 1000,
+    );
+    const saved = annotate(finished, finished.history[0], { note: "Revised", tags: ["test"] });
+    const [closed] = parseAccount(JSON.stringify(saved)).history;
+    const metrics = tradeMetrics(closed);
+    const risk = 50 + 0.2 + 0.5 * (1 - d * 0.05);
+    const reward = 100 - 0.2 - 0.5 * (1 + d * 0.1);
+    const fees = 0.2 + 0.5 * (1 + d * 0.06);
+    const net = 60 - fees - fundingPaid;
+    assert.ok(Math.abs(metrics.risk - risk) < 1e-10);
+    assert.ok(Math.abs(metrics.reward - reward) < 1e-10);
+    assert.ok(Math.abs(metrics.fees - fees) < 1e-10);
+    assert.ok(Math.abs(metrics.roiPct - net / 2) < 1e-10);
+    assert.ok(Math.abs(metrics.plannedRR - reward / risk) < 1e-10);
+    assert.ok(Math.abs(metrics.realizedR - net / risk) < 1e-10);
+    assert.equal(metrics.durationMs, 1000);
+    assert.equal(reviewOf(closed).note, "Revised");
+    assert.equal(closed.entryPlan.stopLoss, order.stopLoss);
+    const csv = journalCsv([closed]);
+    for (const header of [
+      "Net ROI on margin (%)",
+      "Fees paid (USDT)",
+      "Planned reward / risk",
+      "Realized R",
+    ])
+      assert(csv.includes(header));
+    assert(csv.includes(String(metrics.realizedR)));
+  }
+});
+
+test("legacy and stopless trades show only known costs and risks, with weighted ROI over all margins", () => {
+  const legacy = { ...trade, margin: 300, profit: -4, stopLoss: 90, takeProfit: 120 };
+  delete legacy.entryPlan;
+  delete legacy.entryFee;
+  delete legacy.exitFee;
+  delete legacy.feePct;
+  delete legacy.exitFeePct;
+  assert.equal(tradeMetrics(legacy).fees, null);
+  assert.equal(tradeMetrics(legacy).plannedRR, null);
+  assert.equal(tradeMetrics(legacy).realizedR, null);
+  assert.equal(tradeMetrics(trade).fees, 0);
+  assert.equal(tradeMetrics(trade).realizedR, null);
+  const summary = performanceOf([trade, legacy]);
+  assert.equal(summary.roiPct, 1);
+  assert.equal(summary.fees, 0);
+  assert.equal(summary.feeCount, 1);
+  assert.equal(summary.avgRealizedR, null);
+  assert.equal(summary.avgPlannedRR, null);
+  assert.equal(summary.funding, null);
+  assert.equal(performanceOf([legacy]).fees, null);
+  assert.equal(performanceOf([]).roiPct, null);
+  assert(journalCsv([legacy]).trim().endsWith(',"","","",""'));
+});
+
+test("risk depends on actual improved limit fill and a valid adverse stop", () => {
+  const pending = placeOrder(blank, quote, now, {
+    side: "Long",
+    margin: 100,
+    leverage: 2,
+    limit: 98,
+    stopLoss: 94,
+    takeProfit: 101,
+  });
+  const gap = processQuote(pending, { ...quote, price: 93 }, now);
+  assert.equal(tradeMetrics(gap.history[0]).realizedR, null);
+  const filled = processQuote(pending, { ...quote, price: 95 }, now);
+  const done = processQuote(filled, { ...quote, price: 101 }, now);
+  assert.ok(Math.abs(tradeMetrics(done.history[0]).plannedRR - 6) < 1e-10);
+  const tiny = placeOrder(blank, quote, now, {
+    side: "Long",
+    margin: 100,
+    leverage: 2,
+    stopLoss: 95,
+    takeProfit: 100.01,
+    feePct: 0.05,
+  });
+  const row = processQuote(tiny, { ...quote, price: 100.01 }, now).history[0];
+  assert.equal(tradeMetrics(row).plannedRR, null);
+  assert.ok(tradeMetrics(row).realizedR < 0);
+});
+
+test("review and exit filters narrow summaries, including tags without notes and legacy exits", () => {
+  const rows = [
+    { ...trade, id: "a", reason: undefined, liquidated: true, review: { tags: ["gap"] }, profit: -6 },
+    { ...trade, id: "b", reason: "Manual", review: { tags: [], note: "Notes" }, profit: 9 },
+    { ...trade, id: "c", reason: undefined, liquidated: false, profit: 3 },
+  ];
+  assert.deepEqual(filteredTrades(rows, { ...noFilters, exit: "Manual", review: "Needs review" }), [
+    rows[2],
+  ]);
+  assert.deepEqual(filteredTrades(rows, { ...noFilters, exit: "Liquidation" }), [rows[0]]);
+  const reviewed = filteredTrades(rows, { ...noFilters, review: "Reviewed" });
+  assert.equal(performanceOf(reviewed).profitFactor, 1.5);
+  assert.equal(performanceOf(rows).profitFactor, 2);
+  assert.equal(performanceOf([rows[0]]).profitFactor, 0);
+  assert.equal(performanceOf([rows[1]]).profitFactor, null);
 });

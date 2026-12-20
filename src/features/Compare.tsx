@@ -7,6 +7,7 @@ import { price, short } from "@/lib/format";
 import { Coin, Delta } from "./Prices";
 import { compareMarkets, spans, type Span } from "./marketComparison";
 import s from "./compare.module.css";
+import { isFreshQuote } from "./marketTiles";
 
 const signed = (n: number) => (n > 0 ? "+" : "") + n.toFixed(2) + "%";
 function stamp(sec: number, span: Span, full = false) {
@@ -116,11 +117,15 @@ const Plot = memo(function Plot({ data, span }: { data: Series; span: Span }) {
         }}
         onPointerMove={(e) => {
           const box = e.currentTarget.getBoundingClientRect();
-          setCursor(Math.max(0, Math.min(last, Math.round((last * (e.clientX - box.left)) / box.width))));
+          setCursor(
+            Math.max(0, Math.min(last, Math.round((last * (e.clientX - box.left)) / box.width))),
+          );
         }}
         onClick={(e) => {
           const box = e.currentTarget.getBoundingClientRect();
-          setCursor(Math.max(0, Math.min(last, Math.round((last * (e.clientX - box.left)) / box.width))));
+          setCursor(
+            Math.max(0, Math.min(last, Math.round((last * (e.clientX - box.left)) / box.width))),
+          );
         }}
       >
         {extent.labels.map((n) => (
@@ -166,12 +171,13 @@ const Plot = memo(function Plot({ data, span }: { data: Series; span: Span }) {
 
 type Props = {
   markets: string[];
+  now: number;
   tickers: Ticker[];
   select: (symbol: string) => void;
   openSearch: () => void;
   remove: (symbol: string) => void;
 };
-export default memo(function Compare({ markets, tickers, select, openSearch, remove }: Props) {
+export default memo(function Compare({ markets, tickers, select, openSearch, remove, now }: Props) {
   const [span, setSpan] = useState<Span>("7D");
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState<Results>();
@@ -200,7 +206,8 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
             );
             if (!res.ok) throw Error();
             const body = await res.json();
-            if (!Array.isArray(body.candles)) throw Error();
+            if (body.symbol !== symbol || body.interval !== interval || !Array.isArray(body.candles))
+              throw Error();
             return body.candles as Candle[];
           } catch {
             failed.push(symbol);
@@ -212,7 +219,9 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
       const data = compareMarkets(Object.fromEntries(markets.map((m, i) => [m, rows[i]])), span, start);
       setResult({ key, data, failures: failed });
       pending = false;
-      const partial = data.lines.some((l) => l.prices.at(-1) === null);
+      const partial =
+        data.lines.some((l) => l.gaps > 0) ||
+        Math.floor(start / period) !== Math.floor(Date.now() / period);
       timer = setTimeout(
         load,
         Math.min(partial ? 60000 : period, period - (Date.now() % period) + 15000),
@@ -235,6 +244,10 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
   const data = result?.key === key ? result.data : null;
   const ready = data?.lines.some((l) => l.values.some((n, i) => i > 0 && n !== null));
   const incomplete = data?.lines.filter((l) => l.gaps).map((l) => l.symbol) ?? [];
+  const activeCloses =
+    data?.lines.filter((line) => line.change !== null).sort((a, b) => b.change! - a.change!) ?? [];
+  const leader = activeCloses[0],
+    laggard = activeCloses.at(-1);
   return (
     <div className={s.workspace}>
       <section className={"panel " + s.chart} aria-label="Relative performance">
@@ -281,6 +294,21 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
             </button>
           )}
         </div>
+        {leader && laggard && activeCloses.length > 1 && (
+          <p className={s.lead} role="status">
+            <strong>{span} spread</strong>{" "}
+            {leader.change === laggard.change ? (
+              "Equal returns"
+            ) : (
+              <>
+                <b>{leader.symbol}</b> ahead of <b>{laggard.symbol}</b> by{" "}
+                {(leader.change! - laggard.change!).toFixed(2)} percentage points
+              </>
+            )}
+            {activeCloses.length !== markets.length &&
+              " · " + activeCloses.length + " of " + markets.length + " markets"}
+          </p>
+        )}
         {!ready || !data ? (
           <div className={s.empty} role="status">
             {!data
@@ -294,7 +322,7 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
           <p role="status" className={s.warning}>
             {incomplete.join(", ")}{" "}
             {result?.failures.length ? "data unavailable or incomplete." : "missing candles."} Missing
-            values are excluded.{" "}
+            values and incomplete extremes are excluded.{" "}
             <button
               className="link"
               onClick={() => {
@@ -326,6 +354,7 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
                   span + " change",
                   "Highest change",
                   "Lowest change",
+                  "Max drawdown",
                   "24h volume",
                 ].map((l) => (
                   <th key={l}>{l}</th>
@@ -334,7 +363,7 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
             </thead>
             <tbody>
               {markets.map((m, i) => {
-                const t = tickers.find((q) => q.symbol === m);
+                const t = tickers.find((q) => q.symbol === m && isFreshQuote(q, now));
                 const l = data?.lines[i];
                 return (
                   <tr key={m}>
@@ -346,7 +375,7 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
                       </button>
                     </td>
                     <td>{t ? price(t.price) : "—"}</td>
-                    {[l?.change, l?.high, l?.low].map((v, j) => (
+                    {[l?.change, l?.high, l?.low, l?.drawdown].map((v, j) => (
                       <td key={j}>{v == null ? "—" : <Delta value={v} />}</td>
                     ))}
                     <td>{t ? short(t.volume) : "—"}</td>
@@ -356,6 +385,10 @@ export default memo(function Compare({ markets, tickers, select, openSearch, rem
             </tbody>
           </table>
         </div>
+        <p className={s.foot}>
+          Max drawdown is the largest drop from an earlier closing high in this period. Gaps hide the
+          range and drawdown. Spot prices older than 90 seconds are omitted.
+        </p>
       </section>
     </div>
   );

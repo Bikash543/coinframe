@@ -59,3 +59,11 @@ test("odds count flat observations separately and omit missing, tiny or invalid 
   assert.equal(reactionOdds({ ...sample, down: -1, up: 20 }), null);
   assert.equal(reactionOdds({ ...sample, up: NaN }), null);
 });
+
+test("meeting dates use the final month and reject rolled dates", async () => {
+  const { meetingEnd } = await import("../src/lib/calendarScenarios.ts");
+  assert.equal(meetingEnd("2027", "Apr/May", "1"), Date.UTC(2027, 4, 1));
+  assert.equal(meetingEnd("2027", "January", "27"), Date.UTC(2027, 0, 27));
+  assert.equal(meetingEnd("2027", "February", "30"), null);
+  assert.equal(meetingEnd("2027", "Unknown", "1"), null);
+});

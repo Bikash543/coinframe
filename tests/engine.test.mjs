@@ -2,13 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   available,
+  adjustFunds,
+  minimumStartingBalance,
+  realizedProfit,
+  maxStartingBalance,
   blank,
+  breakEven,
   cancelOrder,
   closePosition,
   estimateExit,
   exitError,
   expectedEntry,
   mark,
+  paperFees,
+  liquidation,
   openPosition,
   orderError,
   parseAccount,
@@ -367,4 +374,152 @@ test("backtests reject invalid parameters and do not invent trades", () => {
   const session = runTest(flat, 5, settings, now + 8 * 300000);
   assert.equal(session.cash, 10000);
   assert.equal(session.trades.length, 0);
+});
+
+// No exchange or account access. All fixtures use the local paper engine.
+test("maker and taker fees use actual fills and settle once with recorded funding", () => {
+  for (const side of ["Long", "Short"]) {
+    const d = side === "Long" ? 1 : -1;
+    const resting = 100 - 5 * d;
+    for (const [limit, maker] of [
+      [undefined, false],
+      [100, false],
+      [100 + 5 * d, false],
+      [resting, true],
+    ]) {
+      const terms = { ...buy, side, limit, ...paperFees(side, limit, 100), fundingEnabled: true };
+      const expectedPct = maker ? 0.02 : 0.05;
+      const order = placeOrder(blank, quote, now, terms);
+      assert.equal(available(order), 9800);
+      assert.equal(order.balance, 10000);
+      if (maker) {
+        assert.equal(order.pending[0].feePct, expectedPct);
+        assert.equal(cancelOrder(order, order.pending[0].id).balance, 10000);
+      }
+      const entered = maker ? processQuote(reload(order), tick(resting - 2 * d), now) : order;
+      const p = entered.positions[0];
+      assert.equal(p.entryLiquidity, maker ? "Maker" : "Taker");
+      assert.equal(p.entryFee, maker ? 0.2 : 0.5);
+      assert.equal(p.entry, maker ? resting - 2 * d : 100);
+      assert.equal(available(entered), 9800);
+      const next = { ...entered, positions: [{ ...p, fundingPaid: d * 0.75, fundingThrough: now }] };
+      const afterEdit = updateExits(next, p.id, tick(p.entry), now, { stopLoss: p.entry - 2 * d });
+      assert.deepEqual(reload(afterEdit), afterEdit);
+      const exit = p.entry * (1 + 0.1 * d);
+      const expectedExitFee = 0.5 * (1 + 0.1 * d);
+      const expectedNet = 100 - p.entryFee - expectedExitFee - 0.75 * d;
+      const estimate = estimateExit(afterEdit.positions[0], exit);
+      const done = closePosition(reload(afterEdit), p.id, tick(exit), now);
+      const trade = done.history[0];
+      assert.ok(Math.abs(trade.exitFee - expectedExitFee) < 1e-10);
+      assert.ok(Math.abs(trade.profit - expectedNet) < 1e-10);
+      assert.equal(estimate.profit, trade.profit);
+      assert.equal(mark(afterEdit.positions[0], tick(exit), now).profit, trade.profit);
+      assert.equal(available(done), done.balance);
+      assert.ok(Math.abs(done.balance - (10000 + expectedNet)) < 1e-9);
+      assert.equal(processQuote(done, tick(exit), now), done);
+    }
+  }
+});
+
+test("liquidation includes both fees and signed funding, and never exceeds the isolated margin", () => {
+  for (const side of ["Long", "Short"]) {
+    const d = side === "Long" ? 1 : -1;
+    const a = placeOrder(blank, quote, now, {
+      ...buy,
+      side,
+      feePct: 0.02,
+      exitFeePct: 0.05,
+      fundingEnabled: true,
+    });
+    const p = { ...a.positions[0], fundingPaid: 2 };
+    const threshold = liquidation(p, p.entry);
+    const gross = d * 1000 * (threshold / 100 - 1);
+    const fees = 0.2 + (0.5 * threshold) / 100;
+    assert.ok(Math.abs(gross - fees - 2 + 200) < 1e-9);
+    const near = mark(p, tick(threshold + 0.01 * d), now);
+    assert(!near.liquidated && near.profit > -200);
+    const done = processQuote({ ...a, positions: [p] }, tick(threshold - 10 * d), now);
+    assert.equal(done.history[0].exit, threshold);
+    assert.equal(done.history[0].profit, -200);
+    assert.equal(done.balance, 9800);
+    assert.deepEqual(reload(done), done);
+  }
+});
+
+test("rejects invalid fee input and preserves zero-cost orders", () => {
+  for (const key of ["feePct", "exitFeePct"]) {
+    for (const value of [-1, 1.01, null, NaN, Infinity, "0.05"])
+      assert.equal(placeOrder(blank, quote, now, { ...buy, [key]: value }), blank);
+  }
+  const order = placeOrder(blank, quote, now, {
+    ...buy,
+    ...paperFees("Long", undefined, 100, { maker: 0, taker: 0 }),
+  });
+  assert.equal(mark(order.positions[0], tick(100), now).profit, 0);
+});
+
+test("a stop set after a funding credit remains readable after the credit is offset", () => {
+  const a = placeOrder(blank, quote, now, { ...buy, fundingEnabled: true });
+  const p = { ...a.positions[0], fundingPaid: -20, fundingThrough: now + 1 };
+  const edited = updateExits({ ...a, positions: [p] }, p.id, quote, now + 1, { stopLoss: 79 });
+  assert.equal(edited.positions[0].stopLoss, 79);
+  const next = {
+    ...edited,
+    positions: [{ ...edited.positions[0], fundingPaid: 0, fundingThrough: now + 2 }],
+  };
+  assert.deepEqual(reload(next), next);
+  const closed = processQuote(next, tick(79), now + 3);
+  assert.equal(closed.history[0].reason, "Liquidation");
+  assert.deepEqual(reload(closed), closed);
+});
+
+test("break-even uses actual entry cost, exit fee and recorded funding for both sides", () => {
+  for (const trade of [buy, sell]) {
+    for (const fundingPaid of [-3, 0, 2]) {
+      const p = { ...trade, entry: 100, feePct: 0.05, entryFee: 0.2, exitFeePct: 0.05, fundingPaid };
+      const level = breakEven(p);
+      assert.ok(Math.abs(estimateExit(p, level).profit) < 1e-9);
+      assert.equal(breakEven({ ...trade, entry: 100 }), 100);
+    }
+  }
+});
+
+test("adjusting starting funds preserves realized results, reserves, fills and pending orders", () => {
+  const first = placeOrder(blank, quote, now, buy);
+  const closed = closePosition(first, first.positions[0].id, tick(96), now + 1);
+  const open = placeOrder(closed, quote, now + 2, sell);
+  const both = placeOrder(open, quote, now + 3, { ...buy, limit: 85 });
+  assert.equal(realizedProfit(both), -40);
+  assert.equal(minimumStartingBalance(both), 440);
+  assert.equal(adjustFunds(both, 439.99), null);
+  const reduced = adjustFunds(both, 440);
+  assert.equal(available(reduced), 0);
+  assert.equal(reduced.balance, 400);
+  assert.equal(reduced.positions, both.positions);
+  assert.equal(reduced.pending, both.pending);
+  assert.equal(reduced.history, both.history);
+  const more = reload(adjustFunds(reduced, 2222.22));
+  assert.equal(more.balance, 2182.22);
+  assert.equal(realizedProfit(more), -40);
+  assert.deepEqual(adjustFunds(more, 10000), both);
+  const final = closePosition(more, more.positions[0].id, tick(99), now + 4);
+  assert.equal(final.startingBalance, 2222.22);
+  assert.equal(realizedProfit(final), -30);
+});
+test("fund changes validate precision and limits and retain results beyond 100 closes", () => {
+  for (const n of [0, null, -1, "100", NaN, Infinity, 1.001, maxStartingBalance + 0.01]) {
+    assert.equal(adjustFunds(blank, n), null);
+    assert.equal(reload({ ...blank, startingBalance: n }), null);
+  }
+  assert.equal(adjustFunds(blank, 10000), blank);
+  assert.equal(adjustFunds(blank, 1).balance, 1);
+  assert.equal(adjustFunds(blank, maxStartingBalance).balance, maxStartingBalance);
+  const legacy = { ...blank, balance: 12345.67 };
+  assert.ok(Math.abs(realizedProfit(adjustFunds(legacy, 100)) - 2345.67) < 1e-8);
+  const loss = { ...blank, balance: 9900.998 };
+  assert.equal(minimumStartingBalance(loss), 99.01);
+  assert.equal(adjustFunds(loss, 99), null);
+  assert.ok(available(adjustFunds(loss, 99.01)) > 0);
+  assert.equal(adjustFunds({ ...blank, balance: 0 }, 9999.99), null);
 });

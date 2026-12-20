@@ -15,6 +15,12 @@
 }
 .sync button {
   font-size: 12px;
+  min-height: 30px;
+}
+.sync:has(button) {
+  color: var(--body);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
 }
 .conflict {
   padding: 18px;
@@ -35,17 +41,18 @@
 }
 .options {
   display: grid;
-  gap: 12px;
+  gap: 20px;
   grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
 }
 .options > div {
-  padding: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
   display: grid;
   gap: 10px;
-  background: var(--soft);
-  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
   align-content: start;
 }
 .options button {
+  min-height: 38px;
   font-size: 13px;
 }

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { estimateFill, liquidity } from "../src/features/liquidity.ts";
+import {
+  estimateFill,
+  liquidity,
+  liquiditySnapshot,
+  overallLiquidity,
+} from "../src/features/liquidity.ts";
 
 const book = {
   symbol: "BTC",
@@ -69,4 +74,110 @@ test("fills respect selected levels and reject insufficient depth or invalid inp
   }
   assert.equal(estimateFill(book, "buy", 1, -1), null);
   assert.throws(() => liquidity(book, 0));
+});
+
+function market(halfSpread, bids, asks) {
+  const bid = 100 - halfSpread;
+  const ask = 100 + halfSpread;
+  return { ...book, bids: [[bid, bids / bid]], asks: [[ask, asks / ask]] };
+}
+
+test("nearby liquidity requires value on both sides and respects inclusive spread thresholds", () => {
+  const grade = (...input) => liquiditySnapshot(market(...input)).grade;
+  assert.equal(grade(0.01, 50_000, 50_000), "High");
+  assert.equal(grade(0.010001, 50_000, 50_000), "Moderate");
+  assert.equal(grade(0.01, 49_999.99, 150_000), "Moderate");
+  assert.equal(grade(0.05, 5_000, 5_000), "Moderate");
+  assert.equal(grade(0.050001, 250_000, 250_000), "Low");
+  assert.equal(grade(0.005, 1_000_000, 4_999.99), "Low");
+});
+
+test("the 0.10% midpoint band includes both boundaries and excludes more distant levels", () => {
+  const snapshot = liquiditySnapshot({
+    ...book,
+    bids: [
+      [99.995, 2],
+      [99.9, 1],
+      [99.89999, 1000],
+    ],
+    asks: [
+      [100.005, 4],
+      [100.1, 1],
+      [100.10001, 1000],
+    ],
+  });
+  close(snapshot.mid, 100);
+  close(snapshot.spreadBps, 1);
+  close(snapshot.bidValue, 299.89);
+  close(snapshot.askValue, 500.12);
+  close(snapshot.bidShare, (100 * 299.89) / 800.01);
+  assert.equal(snapshot.grade, "Low");
+  assert.equal(snapshot.bidLimited, false);
+  assert.equal(snapshot.askLimited, false);
+});
+
+test("when the spread leaves the band empty there is no measurable bid share", () => {
+  const snapshot = liquiditySnapshot(book);
+  assert.equal(snapshot.bidValue, 0);
+  assert.equal(snapshot.askValue, 0);
+  assert.equal(snapshot.bidShare, null);
+  assert.equal(snapshot.grade, "Low");
+});
+
+test("the top-20 cap is applied and flagged independently on each side", () => {
+  const levels = (step) =>
+    Array.from({ length: 21 }, (_, i) => [100 + (i + 1) * step, i === 20 ? 1000 : 1]);
+  const first = liquiditySnapshot({ ...book, bids: levels(-0.001), asks: levels(0.006) });
+  close(first.bidValue, 1999.79);
+  assert.equal(first.bidLimited, true);
+  assert.equal(first.askLimited, false);
+  const second = liquiditySnapshot({ ...book, bids: levels(-0.001).slice(0, 19), asks: levels(0.001) });
+  close(second.askValue, 2000.21);
+  assert.equal(second.bidLimited, false);
+  assert.equal(second.askLimited, true);
+});
+
+const at = 1800000000000;
+const pairs = ["BTC", "ETH", "SOL", "XRP"];
+function snapshot(symbol, qty, spread = 1) {
+  return [
+    symbol,
+    { symbol, time: at, bids: [[10000 - spread / 2, qty]], asks: [[10000 + spread / 2, qty]] },
+  ];
+}
+test("overall liquidity sums USDT within the band and measures a typical pair independently of size", () => {
+  const books = new Map([
+    snapshot("BTC", 200, 1),
+    snapshot("ETH", 1, 3),
+    snapshot("SOL", 2, 5),
+    snapshot("XRP", 1, 24),
+    snapshot("OTHER", 9999),
+  ]);
+  const { count, stats } = overallLiquidity(books, [...pairs, "BTC"], at);
+  assert.equal(count, 4);
+  assert.equal(stats.spreadBps, 4);
+  assert.equal(stats.grade, "Moderate");
+  assert.deepEqual(stats.grades, { High: 1, Moderate: 2, Low: 1 });
+  close(stats.bidValue + stats.askValue, 203 * 20000);
+  close(stats.bidShare, (100 * stats.bidValue) / (203 * 20000));
+});
+test("overall liquidity suppresses thin coverage and discards expired, mismatched or future books", () => {
+  const books = new Map(pairs.map((s) => snapshot(s, 10)));
+  books.get("SOL").time -= 5000;
+  assert.equal(overallLiquidity(books, pairs, at).stats.grade, "High");
+  books.get("XRP").time++;
+  books.get("ETH").symbol = "OTHER";
+  assert.deepEqual(overallLiquidity(books, pairs, at), { count: 1, stats: null });
+  assert.deepEqual(overallLiquidity(books, pairs, at + 5001), { count: 0, stats: null });
+});
+test("overall liquidity distinguishes no nearby orders from no data, and flags truncated depth", () => {
+  const books = new Map(pairs.map((s) => snapshot(s, 10, 30)));
+  const { stats } = overallLiquidity(books, pairs, at);
+  assert.equal(stats.grade, "Low");
+  assert.equal(stats.bidShare, null);
+  books.get("SOL").bids = Array.from({ length: 20 }, (_, i) => [9999 - i * 0.01, 1]);
+  books.get("SOL").asks = [[10001, 1]];
+  const limited = overallLiquidity(books, pairs, at).stats;
+  assert.equal(limited.bidLimited, true);
+  assert.equal(limited.askLimited, false);
 });

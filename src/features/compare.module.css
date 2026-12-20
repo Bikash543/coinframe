@@ -34,7 +34,7 @@
   margin-right: auto;
 }
 .selection {
-  margin: 20px 0;
+  margin: 14px 0;
   gap: 8px;
 }
 .chip {
@@ -43,20 +43,18 @@
   gap: 7px;
   padding: 0 8px;
   height: 34px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--series) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--series) 32%, transparent);
+  border-bottom: 3px solid var(--series);
 }
 .chip button {
   color: var(--muted);
-  padding: 3px;
+  padding: 6px;
 }
 .chip button:hover,
 .asset:hover {
   color: var(--blue);
 }
 .hover {
-  padding: 15px 0 10px;
+  padding: 12px 0 6px;
   border-top: 1px solid var(--line);
   gap: 10px 24px;
   color: var(--body);
@@ -150,6 +148,13 @@
   .chart {
     padding: 15px;
   }
+  .selection {
+    gap: 5px;
+  }
+  .chip {
+    padding: 0 3px;
+    gap: 4px;
+  }
   .header {
     gap: 6px;
   }
@@ -183,4 +188,24 @@
   .asset {
     gap: 5px;
   }
+}
+
+.lead,
+.foot {
+  font-size: 13px;
+  color: var(--body);
+  line-height: 1.6;
+}
+.lead {
+  margin: 14px 0;
+}
+.lead strong {
+  font-weight: 600;
+  color: var(--ink);
+  margin-right: 8px;
+}
+.foot {
+  padding: 12px 18px;
+  font-size: 12px;
+  border-top: 1px solid var(--line);
 }

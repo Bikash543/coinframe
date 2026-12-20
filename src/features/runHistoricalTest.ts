@@ -4,9 +4,10 @@ import { archives } from "./historyCatalog";
 import { loadArchive, HistoryError } from "./historySource";
 import type { Candle } from "@/lib/market";
 import { aggregateCandles } from "./archiveCandles";
-import { simulate } from "./backtestEngine";
+import { firstPosition, simulate } from "./backtestEngine";
 import { parseStrategy } from "./strategyText";
 import { isPremium, validateRequest, type TestRequest } from "./testWindow";
+import { strategyWarmup } from "./strategyWarmup";
 import { buildReport, type Report } from "./backtestReport";
 
 import { createTestBudget } from "./testBudget";
@@ -42,8 +43,7 @@ export async function runHistoricalTest(token: string, input: TestRequest): Prom
       .setHeader("Authorization", "Bearer " + token);
     if (agreement.error || typeof agreement.data !== "boolean")
       return { error: "Could not verify the risk agreement. Please retry." };
-    if (!agreement.data)
-      return { error: "Accept the risk disclosure before running a backtest." };
+    if (!agreement.data) return { error: "Accept the risk disclosure before running a backtest." };
     owner = user.id;
     premium = isPremium(user);
   } catch {
@@ -63,6 +63,9 @@ export async function runHistoricalTest(token: string, input: TestRequest): Prom
     const settings = validateRequest(input, archive, premium);
     const strategy = parseStrategy(input.text);
     const { minutes, symbol } = input;
+    strategyWarmup(strategy, minutes, settings.start, settings.end, Date.parse(archive.start) / 1000);
+    if (firstPosition(settings, strategy.side).immediateStop)
+      return { error: "Entry slippage would trigger the stop immediately." };
     let base: Candle[];
     try {
       base = await loadArchive(symbol, settings.start, settings.end, minutes);
@@ -82,7 +85,7 @@ export async function runHistoricalTest(token: string, input: TestRequest): Prom
     const window = base.slice(start, (settings.end - first) / 300);
     const bars = minutes === 5 ? window : aggregateCandles(window, minutes);
     const result = simulate(bars, minutes, strategy, settings);
-    return { report: buildReport(result, bars, strategy.side) };
+    return { report: buildReport(result, bars, strategy.side, settings) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Could not run this backtest." };
   } finally {

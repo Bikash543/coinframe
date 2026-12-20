@@ -5,6 +5,33 @@ export type Sizing = "Volume" | "Equal";
 export type Rectangle = { x: number; y: number; w: number; h: number };
 export type Tile = Rectangle & { symbol: string };
 
+export function isFreshQuote(t: Ticker | undefined, now: number): t is Ticker {
+  return (
+    !!t &&
+    !!t.symbol &&
+    Number.isFinite(now) &&
+    now > 0 &&
+    Number.isFinite(t.asOf) &&
+    t.asOf > 0 &&
+    t.asOf <= now + 5000 &&
+    now - t.asOf <= 90_000 &&
+    Number.isFinite(t.price) &&
+    t.price > 0 &&
+    Number.isFinite(t.change) &&
+    Number.isFinite(t.volume) &&
+    t.volume >= 0
+  );
+}
+
+export function freshQuotes(tickers: Ticker[], now: number) {
+  const latest = new Map<string, Ticker>();
+  for (const row of tickers) {
+    if (isFreshQuote(row, now) && (latest.get(row.symbol)?.asOf ?? 0) < row.asOf)
+      latest.set(row.symbol, row);
+  }
+  return Array.from(latest.values());
+}
+
 // Same quote age limits as the overview. A zero-volume market has no area
 // under volume weighting but can still be inspected in equal-size mode.
 export function heatmapRows(
@@ -15,27 +42,11 @@ export function heatmapRows(
   sizing: Sizing,
 ) {
   const watched = new Set(stars);
-  const latest = new Map<string, Ticker>();
-  if (!Number.isFinite(now) || now <= 0) return [];
-  for (const row of tickers) {
-    if (
-      !row.symbol ||
-      !Number.isFinite(row.asOf) ||
-      row.asOf <= 0 ||
-      row.asOf > now + 5000 ||
-      now - row.asOf > 90_000 ||
-      !Number.isFinite(row.price) ||
-      row.price <= 0 ||
-      !Number.isFinite(row.change) ||
-      !Number.isFinite(row.volume) ||
-      row.volume < 0 ||
-      (scope === "Watchlist" && !watched.has(row.symbol))
-    )
-      continue;
-    if ((latest.get(row.symbol)?.asOf ?? 0) < row.asOf) latest.set(row.symbol, row);
-  }
+  const rows = freshQuotes(tickers, now).filter(
+    (row) => scope !== "Watchlist" || watched.has(row.symbol),
+  );
   const limit = scope === "Top 30" ? 30 : scope === "Top 100" ? 100 : Infinity;
-  return Array.from(latest.values())
+  return rows
     .filter((row) => row.volume > 0 || sizing === "Equal")
     .sort((a, b) => b.volume - a.volume || a.symbol.localeCompare(b.symbol))
     .slice(0, limit);

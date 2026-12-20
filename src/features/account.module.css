@@ -23,11 +23,11 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   padding: 4px;
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--soft);
 }
 .switcher button {
-  height: 36px;
+  height: 40px;
   color: var(--body);
 }
 .switcher button[aria-pressed="true"] {
@@ -41,7 +41,7 @@
   gap: 6px;
 }
 .field label {
-  font-weight: 570;
+  font-weight: 590;
 }
 .control {
   display: flex;
@@ -186,49 +186,15 @@
   margin-top: 1px;
 }
 
-.standalone .control {
-  background: #0a1425;
-  border-color: #2b3d58;
-  border-radius: 10px;
-}
-.standalone .control:focus-within {
-  border-color: #5599ff;
-  box-shadow: 0 0 0 3px #327fff26;
-}
 .standalone .control input {
-  height: 45px;
+  height: 46px;
 }
 .standalone .primary {
-  background: linear-gradient(180deg, #327fff, #2065db);
-  border-radius: 10px;
+  margin-top: 3px;
   min-height: 46px;
-  box-shadow:
-    inset 0 1px 0 #ffffff2b,
-    0 5px 18px #0d50c028;
-}
-.standalone .primary:disabled {
-  background: #255dbc;
-  opacity: 0.75;
-  box-shadow: none;
-}
-.standalone .risk {
-  background: #0b1628;
-  border-color: #263852;
-  border-radius: 10px;
-}
-.standalone .risk label {
-  font-size: 12px;
-}
-.standalone .risk input {
-  accent-color: #327fff;
 }
 .standalone .panel {
-  gap: 15px;
-}
-@media (max-width: 600px) {
-  .standalone .panel {
-    gap: 12px;
-  }
+  gap: 18px;
 }
 .panel .google {
   background: #fff;
@@ -239,25 +205,82 @@
   gap: 10px;
   min-height: 46px;
   font-size: 14px;
-  border-radius: 10px;
-  border: 1px solid #cdd4df;
+  border: 1px solid #b8c2d0;
 }
-.panel .google:focus-visible { outline: 3px solid #549cff; outline-offset: 3px; }
-.panel .google:disabled { opacity: .7; }
-.signupHint { text-align: center; font-size: 13px; color: var(--muted); line-height: 1.6; }
+.panel .google:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+.panel .primary:disabled,
+.panel .google:disabled {
+  opacity: 0.7;
+}
+.panel .signupHint {
+  color: var(--body);
+  font-size: 13px;
+  line-height: 1.6;
+}
 .divider {
   display: flex;
   gap: 12px;
   align-items: center;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--body);
 }
-.divider::before, .divider::after {
+.divider::before,
+.divider::after {
   content: "";
   flex: 1;
   height: 1px;
   background: var(--line);
 }
-.standalone .risk {
-  padding: 10px 12px;
+
+.preferences {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  font-size: 13px;
+}
+.preferences > div,
+.preferences label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.preferences label {
+  padding: 8px 0;
+  cursor: pointer;
+  font-weight: 560;
+}
+.preferences small {
+  display: block;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--body);
+  margin-top: 3px;
+  line-height: 1.5;
+}
+.preferences input {
+  flex: none;
+  accent-color: var(--blue);
+  width: 18px;
+  height: 18px;
+}
+.preferences > div {
+  flex-wrap: wrap;
+}
+.preferences > div:last-child {
+  border-top: 1px solid var(--line);
+  padding-top: 11px;
+  margin-top: 4px;
+}
+.preferences button:disabled {
+  color: var(--muted);
+  text-decoration: none;
+  cursor: default;
+}
+.preferences h3 {
+  font-weight: 650;
+  font-size: 15px;
 }

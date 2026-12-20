@@ -55,7 +55,7 @@ export const navigation = [
         name: "Paper trading",
         title: "Paper trading",
         description:
-          "Practice market and limit orders with 10,000 virtual USDT. Set a take profit or stop loss for each position.",
+          "Choose your virtual USDT balance and practice market and limit orders. Set a take profit or stop loss for each position.",
       },
       {
         slug: "journal",
@@ -74,7 +74,7 @@ export const navigation = [
         name: "Derivatives",
         title: "Derivatives",
         description:
-          "Track perpetual funding rates, long and short liquidations, and account positioning on Gate USDT contracts.",
+          "Compare long and short positioning, taker activity and liquidations across core Gate perpetuals, then inspect a single contract.",
       },
       {
         slug: "order-flow",

@@ -26,6 +26,7 @@ import { coinNames } from "@/lib/sections";
 import { Coin } from "./Prices";
 import {
   arm,
+  targetDistance,
   evaluate,
   fresh,
   keyFor,
@@ -251,8 +252,8 @@ function Editor({
         )}
         {background && (
           <p className={s.explain}>
-            Receive a notification on one browser, even when the tab is closed. Your browser
-            subscription and targets are saved to your account.
+            Receive a notification on one browser, even when the tab is closed. Your browser subscription
+            and targets are saved to your account.
           </p>
         )}
         <form onSubmit={submit} className={s.form}>
@@ -354,6 +355,11 @@ function Editor({
             ))}
             <small>from spot</small>
           </div>
+          {current !== null && target !== null && !waiting && (
+            <small className={s.hint} role="status">
+              {targetDistance(target, current)}
+            </small>
+          )}
           {waiting && (
             <small className={s.hint}>
               Price must first move {above ? "below" : "above"} your target to trigger a new crossing.
@@ -447,7 +453,10 @@ function Editor({
                                 ? "Waiting for price"
                                 : row.waiting
                                   ? "Waiting for a move " + (row.above ? "below" : "above") + " target"
-                                  : "Spot · " + decimal.format(q.price)}
+                                  : "Spot " +
+                                    decimal.format(q.price) +
+                                    " · " +
+                                    targetDistance(row.target, q.price)}
                           </small>
                         </span>
                       </button>

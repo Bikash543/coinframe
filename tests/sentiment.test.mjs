@@ -144,7 +144,9 @@ test("whale shares weight fills by value within a market, then give each market 
 test("whale sentiment needs both three markets and five valid distinct fills", () => {
   assert.equal(overall(fills.slice(0, 4)).bias, "Insufficient data");
   assert.equal(overall(fills.slice(0, 4)).markets, 3);
-  const fewerMarkets = overall(fills.map((t, i) => ({ ...t, symbol: i ? "ETH" : "BTC", id: String(i) })));
+  const fewerMarkets = overall(
+    fills.map((t, i) => ({ ...t, symbol: i ? "ETH" : "BTC", id: String(i) })),
+  );
   assert.equal(fewerMarkets.count, 5);
   assert.equal(fewerMarkets.markets, 2);
   assert.equal(fewerMarkets.bias, "Insufficient data");
@@ -171,4 +173,12 @@ test("non-core, duplicate, stale and invalid prints never alter the overall read
   assert.deepEqual(overall([invalidFirst, ...invalid, ...fills, ...fills]), overall(fills));
   assert.equal(whaleAverage(fills, core, 0, NaN).count, 0);
   assert.equal(whaleAverage(fills, core, NaN, now).markets, 0);
+});
+
+test("an older large trade sample is available for inspection but no longer directional", () => {
+  const older = fills.map((t) => ({ ...t, time: now - 90_001 }));
+  assert.equal(overall(older).bias, "Insufficient data");
+  assert.equal(overall(older).count, 5);
+  older[0].time = now - 90_000;
+  assert.equal(overall(older).bias, "Bullish");
 });

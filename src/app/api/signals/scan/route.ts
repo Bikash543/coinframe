@@ -1,20 +1,21 @@
 import { publicFeedCache } from "@/lib/publicFeedCache";
 import { SYMBOLS } from "@/lib/market";
 import { matchContract, openInterest } from "@/lib/signalSources";
-import { spotConditions, confirmInterest, type SignalMatch } from "@/features/signals";
+import { spotConditions, scanRow, type SignalMatch } from "@/features/signals";
 import { candles } from "../../markets/feed";
 
 type Interval = 5 | 15 | 60;
 type Result = {
   matches: SignalMatch[];
   skipped: number;
+  missingInterest: number;
   delayed: number;
   checked: number;
   end: number;
   total: number;
   next: number | null;
 };
-const pages = new Map<string, { until: number; data: Promise<Result> }>();
+const pages = new Map<string, { end: number; until: number; data: Promise<Result> }>();
 const size = 25;
 
 // Keep one page of work small. Only a candidate requires a contract history.
@@ -22,55 +23,47 @@ async function scan(interval: Interval, page: number, end: number) {
   const batch = SYMBOLS.slice(page * size, (page + 1) * size);
   const matches: SignalMatch[] = [];
   let skipped = 0;
+  let missingInterest = 0;
   let delayed = 0;
   let cursor = 0;
   async function worker() {
     while (cursor < batch.length) {
       const symbol = batch[cursor++];
       try {
-        if (!(await matchContract(symbol))) {
-          skipped++;
-          continue;
-        }
-        const spot = spotConditions(await candles(symbol, interval, 120), interval, end);
+        const bars = await candles(symbol, interval, 120);
+        const spot = spotConditions(bars, interval, end);
         if (spot.state === "Unavailable") {
+          // Late closes can settle on retry. Insufficient trading history,
+          // malformed bars and missing contracts should not trigger polling.
+          const latest = bars.at(-1)?.time === end / 1000 ? bars.at(-2) : bars.at(-1);
+          if (!latest || latest.closed === false || latest.time < end / 1000 - interval * 60) delayed++;
           skipped++;
           continue;
         }
-        if (spot.state === "Wait") continue;
-        const oi = await openInterest(symbol);
+        if (spot.state === "Wait" && !spot.rangeEvent) continue;
+        const contract = await matchContract(symbol).catch(() => null);
+        const oi = contract ? await openInterest(symbol).catch(() => null) : null;
         const change = oi?.closedAt[interval] === end ? oi.change[interval] : null;
         if (change === null || !Number.isFinite(change)) {
-          delayed++;
-          skipped++;
-          continue;
+          if (contract) delayed++;
+          if (spot.state !== "Wait") missingInterest++;
         }
-        const result = confirmInterest(spot, change);
-        if (
-          (result.state === "Long bias" || result.state === "Short bias") &&
-          result.closedAt === end &&
-          result.priceChange !== null &&
-          result.volumeRatio !== null &&
-          result.rsi !== null
-        ) {
-          matches.push({
-            symbol,
-            side: result.state === "Long bias" ? "Bullish" : "Bearish",
-            priceChange: result.priceChange,
-            oiChange: change,
-            volumeRatio: result.volumeRatio,
-            rsi: result.rsi,
-          });
-        }
+        const rows = scanRow(symbol, spot, change, end);
+        if (rows) matches.push(...rows);
       } catch {
+        delayed++;
         skipped++;
       }
     }
   }
   await Promise.all(Array.from({ length: 8 }, worker));
+  // matchContract uses shared catalogs. If even the benchmark is missing
+  // during a page-wide outage, allow the catalogs to recover before retrying.
+  if (missingInterest && !delayed && !(await matchContract("BTC"))) delayed = missingInterest;
   const checked = page * size + batch.length;
   return {
     matches,
+    missingInterest,
     skipped,
     delayed,
     checked,
@@ -97,13 +90,12 @@ export async function GET(request: Request) {
   const end = Math.floor(now / span) * span;
   const key = interval + "-" + page;
   let entry = pages.get(key);
-  if (!entry || entry.until <= now) {
+  if (!entry || entry.end !== end || entry.until <= now) {
     // Recheck unavailable histories after the exchanges publish a fresh close.
-    const pending = { until: end + span, data: scan(interval, page, end) };
+    const pending = { end, until: end + span, data: scan(interval, page, end) };
     pending.data
       .then((result) => {
-        if (result.delayed || result.skipped === size)
-          pending.until = Math.min(end + span, Date.now() + 35000);
+        if (result.delayed) pending.until = Math.min(end + span, Date.now() + 35000);
       })
       .catch(() => {
         pending.until = 0;
@@ -112,6 +104,12 @@ export async function GET(request: Request) {
     pages.set(key, entry);
   }
   const data = await entry.data;
-  // Do not replay an old scan across a close or delay an incomplete page's retry.
-  return Response.json(data, { headers: publicFeedCache(30, Math.min(entry.until, data.end + span)) });
+  // The exchange requests may themselves have crossed a candle boundary.
+  if (Math.floor(Date.now() / span) * span !== data.end) {
+    return Response.json(
+      { error: "A new candle closed. Restart the scan." },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  return Response.json(data, { headers: publicFeedCache(30, entry.until) });
 }

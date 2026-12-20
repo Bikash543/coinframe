@@ -1,4 +1,4 @@
-import { isUpcoming, type EventKind } from "./calendarScenarios";
+import { isUpcoming, meetingEnd, type EventKind } from "./calendarScenarios";
 import { headlineTone } from "./newsTone";
 import { XMLParser } from "fast-xml-parser";
 
@@ -8,6 +8,7 @@ export type BriefingItem = {
   source: string;
   time: number;
   dateOnly?: boolean;
+  backup?: boolean;
   eventKind?: EventKind;
   classification?: ReturnType<typeof headlineTone>;
 };
@@ -112,8 +113,9 @@ async function laborCalendar({ title, eventKind, page, backup }: (typeof release
     if (Number.isFinite(time)) times.push(time);
   }
   // Source schedules checked December 19, 2026. Backups expire with the events.
-  if (!times.length) times.push(...backup.map((day) => Date.parse(day + "T13:30:00Z")));
-  return times.map((time) => ({ title, eventKind, url, source: "BLS", time }));
+  const saved = !times.length;
+  if (saved) times.push(...backup.map((day) => Date.parse(day + "T13:30:00Z")));
+  return times.map((time) => ({ title, eventKind, url, source: "BLS", time, backup: saved }));
 }
 
 async function economicCalendar() {
@@ -136,7 +138,8 @@ async function economicCalendar() {
       : /^(GDP \(|Gross Domestic Product)/.test(summary)
         ? "gdp"
         : null;
-    if (eventKind) events.push({ eventKind, title: beaTitles[eventKind], url: bea, source: "BEA", time });
+    if (eventKind)
+      events.push({ eventKind, title: beaTitles[eventKind], url: bea, source: "BEA", time });
   }
   if (!events.length) {
     for (const eventKind of ["gdp", "pce"] as const) {
@@ -145,6 +148,7 @@ async function economicCalendar() {
         title: beaTitles[eventKind],
         url: bea,
         source: "BEA",
+        backup: true,
         time: Date.parse("2026-12-23T13:30:00Z"),
       });
     }
@@ -161,14 +165,15 @@ async function policyCalendar() {
     const year = sections[i];
     const rows = sections[i + 1].split("fomc-meeting__month").slice(1);
     for (const row of rows) {
-      const month = row.match(/<strong>([A-Za-z]+)<\/strong>/)?.[1];
+      const month = row.match(/<strong>([A-Za-z /]+)<\/strong>/)?.[1];
       const end = row.match(/fomc-meeting__date[^>]*>\s*\d+-(\d+)/)?.[1];
       if (!month || !end) continue;
-      const time = Date.parse(month + " " + end + ", " + year + " 00:00 UTC");
-      if (Number.isFinite(time)) times.push(time);
+      const time = meetingEnd(year, month, end);
+      if (time !== null) times.push(time);
     }
   }
-  if (!times.length) times.push(Date.UTC(2027, 0, 27), Date.UTC(2027, 2, 17));
+  const saved = !times.length;
+  if (saved) times.push(Date.UTC(2027, 0, 27), Date.UTC(2027, 2, 17));
   return times.map((time) => ({
     title: "FOMC meeting concludes",
     eventKind: "fomc" as const,
@@ -176,6 +181,7 @@ async function policyCalendar() {
     url: fed,
     time,
     dateOnly: true,
+    backup: saved,
   }));
 }
 
@@ -200,6 +206,8 @@ export async function getBriefing() {
   const events = calendars.flat().filter((item: BriefingItem) => isUpcoming(item, Date.now()));
   return {
     news,
-    events: events.sort((a, b) => a.time - b.time),
+    events: [...new Map(events.map((item) => [item.eventKind + ":" + item.time, item])).values()].sort(
+      (a, b) => a.time - b.time,
+    ),
   };
 }

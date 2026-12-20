@@ -5,6 +5,9 @@ export type DerivativePoint = {
   ratio: number | null;
   topRatio: number | null;
   oi: number | null;
+  mark?: number;
+  buySize?: number; // Long and short taker sizes are contract counts.
+  sellSize?: number;
 };
 
 export type FundingRecord = { time: number; rate: number };
@@ -74,7 +77,16 @@ export function parseContractStats(body: unknown, now: number): DerivativePoint[
     const topRatio = accountRatio(item.top_long_account, item.top_short_account, item.top_lsr_account);
     const oi = nonnegative(item.open_interest_usd);
     if ([longs, shorts, ratio, topRatio, oi].every((value) => value === null)) continue;
-    points.set(time, { time, longs, shorts, ratio, topRatio, oi });
+    const mark = nonnegative(item.mark_price);
+    const buySize = nonnegative(item.long_taker_size);
+    const sellSize = nonnegative(item.short_taker_size);
+    const point: DerivativePoint = { time, longs, shorts, ratio, topRatio, oi };
+    if (mark) point.mark = mark;
+    if (buySize !== null && sellSize !== null) {
+      point.buySize = buySize;
+      point.sellSize = sellSize;
+    }
+    points.set(time, point);
   }
   const sorted = [...points.values()].sort((a, b) => a.time - b.time);
   const latest = sorted.at(-1);

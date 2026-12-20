@@ -13,7 +13,9 @@ export const keyFor = (owner: string | null) => "coinframe.price-alerts.v1." + (
 export const ruleId = (r: Rule) => [r.symbol, r.above, r.target].join(":");
 
 export function fresh(q: Quote | undefined, now: number): q is Quote {
-  return !!q && positive(q.price) && validTime(q.asOf) && now - q.asOf <= 30_000 && q.asOf - now <= 5_000;
+  return (
+    !!q && positive(q.price) && validTime(q.asOf) && now - q.asOf <= 30_000 && q.asOf - now <= 5_000
+  );
 }
 export function parseTarget(text: string) {
   const value = Number(text.trim());
@@ -105,4 +107,13 @@ export function evaluate(book: AlertBook, quotes: ReadonlyMap<string, Quote>, no
     next: changed ? { active, history: [...hits, ...book.history].slice(0, maxHistory) } : book,
     hits,
   };
+}
+
+export function targetDistance(target: number, spot: number) {
+  const move = Math.abs((target / spot - 1) * 100);
+  if (!positive(spot) || !positive(target) || !Number.isFinite(move)) return "Distance unavailable";
+  if (target === spot) return "At target";
+  return (
+    (move < 0.01 ? "<0.01" : move.toFixed(2)) + "% " + (target > spot ? "above" : "below") + " spot"
+  );
 }

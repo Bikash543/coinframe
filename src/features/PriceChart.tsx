@@ -16,6 +16,8 @@ import {
 import { price, priceDigits, short } from "@/lib/format";
 import type { Candle } from "@/lib/market";
 import type { PaperChart } from "./paperChart";
+import { createExitLayer, type ChartExits } from "./chartExits";
+import s from "./paperLevels.module.css";
 import { createDrawings, type DrawingProps } from "./chartDrawings";
 import { createIndicators, type IndicatorSettings } from "./chartIndicators";
 
@@ -32,6 +34,7 @@ type ChartProps = DrawingProps & {
   line: boolean;
   interval: number;
   orders?: PaperChart;
+  exits?: ChartExits;
   indicators: IndicatorSettings;
   onControls: (controls: ChartControls | null) => void;
 };
@@ -71,11 +74,13 @@ export default memo(function PriceChart(props: ChartProps) {
   const { candles, line, interval, orders, onControls } = props;
   const publishControls = useEffectEvent((value: ChartControls | null) => onControls(value));
   const container = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLDivElement>(null);
   const updater = useRef<(next: ChartProps) => void>(() => {});
   const [hover, setHover] = useState<Candle>();
   const firstPrice = candles[0]?.open || 1;
   const digits = priceDigits(firstPrice);
   const isPaper = orders !== undefined;
+  const editable = !!props.exits;
   useEffect(() => {
     const target = container.current;
     if (!target) return;
@@ -129,6 +134,7 @@ export default memo(function PriceChart(props: ChartProps) {
     let prev: Candle[] = [];
     const series = candleSeries ?? lineSeries!;
     const drawings = createDrawings(chart, series, interval);
+    const exits = overlay.current ? createExitLayer(overlay.current, chart, series, digits) : null;
     const ind = createIndicators(chart);
     let previous: ChartProps | undefined;
     const scale = chart.timeScale();
@@ -183,7 +189,12 @@ export default memo(function PriceChart(props: ChartProps) {
         series.createPriceLine({
           price,
           // On narrow screens the legend carries the text so labels can't cover the latest fill.
-          title: target!.clientWidth > 560 && title.length <= 12 ? title : "",
+          title:
+            target!.clientWidth > 560 &&
+            title.length <= 12 &&
+            !(editable && (title.includes("TP") || title.includes("SL")))
+              ? title
+              : "",
           color: palette[tone],
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
@@ -230,6 +241,7 @@ export default memo(function PriceChart(props: ChartProps) {
         volume.update(vol(last));
       }
       drawings.update(rows, next, palette.dark);
+      exits?.update(next.exits, next.drawingTool !== "cursor");
       if (prev !== rows || previous?.indicators !== next.indicators) {
         ind.update(rows, next.indicators, palette.dark);
       }
@@ -243,11 +255,12 @@ export default memo(function PriceChart(props: ChartProps) {
       observer.disconnect();
       updater.current = () => {};
       publishControls(null);
+      exits?.destroy();
       drawings.destroy();
       ind.destroy();
       chart.remove();
     };
-  }, [line, interval, digits, isPaper]);
+  }, [line, interval, digits, isPaper, editable]);
   useEffect(() => {
     updater.current(props);
   }, [props]);
@@ -272,16 +285,18 @@ export default memo(function PriceChart(props: ChartProps) {
           ))}
         </div>
       )}
-      <div
-        className="chart-canvas"
-        ref={container}
-        aria-label={
-          isPaper
-            ? "Price and volume in UTC. Up arrows mark paper buys and down arrows mark paper sells."
-            : "Interactive price and volume chart in UTC"
-        }
-        role="img"
-      />
+      <div className="chart-canvas">
+        <div
+          ref={container}
+          aria-label={
+            isPaper
+              ? "Price and volume in UTC. Up arrows mark paper buys and down arrows mark paper sells."
+              : "Interactive price and volume chart in UTC"
+          }
+          role="img"
+        />
+        {props.exits && <div className={s.surface} ref={overlay} />}
+      </div>
     </>
   );
 });

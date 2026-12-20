@@ -339,6 +339,7 @@ type Account = ReturnType<typeof useWatchlist>["account"];
 
 function PasswordField() {
   const [visible, setVisible] = useState(false);
+  const [caps,setCaps]=useState(false);
   return (
     <div className={styles.field}>
       <label htmlFor="account-password">Password</label>
@@ -349,17 +350,23 @@ function PasswordField() {
           name="password"
           type={visible ? "text" : "password"}
           autoComplete="current-password"
+          autoCapitalize="none"
+          spellCheck={false}
+          onKeyUp={event=>setCaps(event.getModifierState("CapsLock"))}
+          onBlur={()=>setCaps(false)}
           placeholder="Your password"
           required
         />
         <button
           type="button"
           aria-label={(visible ? "Hide " : "Show ") + "password"}
+          aria-controls="account-password"
           onClick={() => setVisible(!visible)}
         >
           {visible ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>
       </div>
+      {caps && <p className={styles.setup} role="status">Caps Lock is on.</p>}
     </div>
   );
 }

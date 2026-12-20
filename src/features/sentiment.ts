@@ -72,12 +72,11 @@ export function averageFlow(shares: number[], threshold: number) {
 
 type Totals = { buys: number; sells: number; buyCount: number; sellCount: number };
 
-function whaleTotals(trades: Trade[], minimum: number, now: number, core?: ReadonlySet<string>) {
-  const markets = new Map<string, Totals>();
-  const totals: Totals = { buys: 0, sells: 0, buyCount: 0, sellCount: 0 };
+export function whaleSample(trades: Trade[], minimum: number, now: number, core?: ReadonlySet<string>) {
+  const sample: Trade[] = [];
   const ids = new Set<string>();
   if (!Number.isFinite(now) || now <= 0 || !Number.isFinite(minimum) || minimum < 0) {
-    return { markets, totals };
+    return sample;
   }
   for (const t of trades) {
     if (core && !core.has(t.symbol)) continue;
@@ -99,6 +98,16 @@ function whaleTotals(trades: Trade[], minimum: number, now: number, core?: Reado
     const key = t.symbol + ":" + t.id;
     if (ids.has(key)) continue;
     ids.add(key);
+    sample.push(t);
+  }
+  return sample.sort((a, b) => b.time - a.time);
+}
+
+function whaleTotals(sample: Trade[]) {
+  const markets = new Map<string, Totals>();
+  const totals: Totals = { buys: 0, sells: 0, buyCount: 0, sellCount: 0 };
+  for (const t of sample) {
+    const amount = t.price * t.qty;
     const market = markets.get(t.symbol) ?? { buys: 0, sells: 0, buyCount: 0, sellCount: 0 };
     const value = t.side === "buy" ? "buys" : "sells";
     const count = t.side === "buy" ? "buyCount" : "sellCount";
@@ -116,16 +125,20 @@ function buyShare({ buys, sells }: Totals) {
 }
 
 export function whaleAverage(trades: Trade[], core: ReadonlySet<string>, minimum: number, now: number) {
-  const { markets, totals } = whaleTotals(trades, minimum, now, core);
+  return summarizeWhales(whaleSample(trades, minimum, now, core), now);
+}
+
+export function summarizeWhales(sample: Trade[], now: number) {
+  const { markets, totals } = whaleTotals(sample);
   const count = totals.buyCount + totals.sellCount;
   const average = averageFlow(Array.from(markets.values(), buyShare), 60);
-  const bias: Bias = count < 5 ? "Insufficient data" : average.bias;
+  const bias: Bias = count < 5 || now - sample[0].time > 90_000 ? "Insufficient data" : average.bias;
   return { ...average, bias, ...totals, count };
 }
 
 // A single market's share is weighted by executed value, including both sides.
 export function whaleFlow(trades: Trade[], minimum: number, now: number) {
-  const { totals } = whaleTotals(trades, minimum, now);
+  const { totals } = whaleTotals(whaleSample(trades, minimum, now));
   const count = totals.buyCount + totals.sellCount;
   const share = count ? buyShare(totals) : null;
   const bias: Bias = count < 5 || share === null ? "Insufficient data" : flowBias(share, 60);

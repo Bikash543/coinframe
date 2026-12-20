@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  adjacentWindow,
   isPremium,
   dayTime,
   day,
@@ -71,4 +72,36 @@ test("reject malformed ranges, out-of-bounds dates, and invalid settings on both
     ])
       assert.throws(() => validateRequest({ ...sample, ...input }, year, premium));
   }
+});
+
+test("slippage defaults to zero and accepts only bounded, whole basis points", () => {
+  assert.equal(validateRequest(sample, year, false).slippageBps, 0);
+  for (const slippageBps of [0, 5, 100])
+    assert.equal(validateRequest({ ...sample, slippageBps }, year, false).slippageBps, slippageBps);
+  for (const slippageBps of [-1, 101, 1.1, "5", null, NaN])
+    assert.throws(() => validateRequest({ ...sample, slippageBps }, year, true), /slippage/);
+});
+
+test("adjacent periods stay disjoint and respect month lengths, archive boundaries and free limits", () => {
+  const latest = rangeFor(year, 3);
+  const prior = adjacentWindow(latest, year, false, -1);
+  assert.deepEqual(prior, { start: "2026-06-01", end: "2026-08-31" });
+  assert.deepEqual(adjacentWindow(prior, year, false, 1), latest);
+  assert.equal(adjacentWindow(latest, year, false, 1), null);
+  assert.equal(adjacentWindow(rangeFor(year, 6), year, false, -1), null);
+  assert.equal(adjacentWindow(rangeFor(year, 6), year, true, -1).start, year.start);
+  assert.equal(adjacentWindow({ start: "", end: "" }, year, false, 1), null);
+  assert.deepEqual(adjacentWindow({ start: "2026-02-02", end: "2026-02-08" }, year, false, -1), {
+    start: "2026-01-26",
+    end: "2026-02-01",
+  });
+  assert.deepEqual(
+    adjacentWindow(
+      { start: "2024-03-01", end: "2024-03-31" },
+      { start: "2024-01-01", end: "2024-12-31" },
+      false,
+      -1,
+    ),
+    { start: "2024-02-01", end: "2024-02-29" },
+  );
 });

@@ -23,6 +23,7 @@ type Observed = { time: number; high: number; low: number };
 type Feed = {
   ranges: Record<string, Observed>;
   status: Status;
+  marketLive: boolean;
   trades: Trade[];
   largeTrades: Trade[];
   tickers: Ticker[];
@@ -32,6 +33,7 @@ type Feed = {
 const empty: Feed = {
   ranges: {},
   status: "connecting",
+  marketLive:false,
   trades: [],
   largeTrades: [],
   tickers: [],
@@ -105,6 +107,7 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
   let clockOffset: number | null = null;
   let lastSnapshot = 0;
   let lastMessage = 0;
+  let lastMarket = 0;
   let connectedAt = 0;
   let failures = 0;
   let socket: WebSocket | null = null;
@@ -205,12 +208,14 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
             ? "connecting"
             : "offline";
     const updateTape = pending.length > 0 && now - lastTape >= 140;
-    if (!changed && !updateTape && status === data.status) return;
+    const marketLive=streamFresh && now-lastMarket < 10000;
+    if (!changed && !updateTape && status === data.status && marketLive===data.marketLive) return;
     const sorted = lags.slice().sort((a, b) => a - b);
     const estimate = Math.round(sorted[Math.floor(sorted.length / 2)] + (clockOffset ?? 0));
     const large = updateTape && tracking === "core" ? pending.filter((item) => item.price * item.qty >= 10000) : [];
     data = {
       status,
+      marketLive,
       ranges: { ...ranges },
       lagMs:
         venue(selectedSymbol) === "Binance" &&
@@ -245,6 +250,7 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
     if (signal.aborted) return;
     connectedAt = Date.now();
     lastMessage = 0;
+    lastMarket = 0;
     lags.length = 0;
     let ws: WebSocket;
     try {
@@ -280,6 +286,7 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
           if (ticker && venue(ticker.symbol) === "Binance" && !stable.has(ticker.symbol))
             setTicker(ticker);
         }
+        if (msg.some(item=>isRow(item) && item.e==="24hrMiniTicker")) lastMarket=receipt;
         lastMessage = receipt;
         return;
       }
@@ -611,7 +618,7 @@ export function useMarket(
     const last = rows.at(-1);
     if (!last || !price || !asOf) return rows;
     const start = Math.floor(asOf / (interval * 60000)) * interval * 60;
-    if (start !== last.time) return rows;
+    if (last.closed === true || start !== last.time) return rows;
     // Only adjust the developing candle. Its exchange OHLCV is reconciled
     // every 20 seconds. Closed bars used for backtesting remain untouched.
     const range = observed?.time === start ? observed : last;
@@ -622,6 +629,6 @@ export function useMarket(
     return [...rows.slice(0, -1), active];
   }, [rows, interval, price, asOf, observed]);
 
-  const { tickers, trades, largeTrades, status, lagMs } = feed;
-  return { tickers, trades, largeTrades, status, lagMs, candles, loading: history?.key !== key, retry };
+  const { tickers, trades, largeTrades, status, marketLive, lagMs } = feed;
+  return { tickers, trades, largeTrades, status, marketLive, lagMs, candles, loading: history?.key !== key, retry };
 }

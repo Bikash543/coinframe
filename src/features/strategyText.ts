@@ -1,6 +1,21 @@
+const indicatorNames = {
+  sma: "SMA",
+  ema: "EMA",
+  rsi: "RSI",
+  atr: "ATR",
+  volumesma: "volumeSMA",
+  highest: "highest",
+  lowest: "lowest",
+};
+type Indicator = keyof typeof indicatorNames;
+
+function isIndicator(name: string): name is Indicator {
+  return Object.hasOwn(indicatorNames, name);
+}
+
 export type Operand =
-  | { kind: "close" }
-  | { kind: "sma" | "ema" | "rsi" | "highest" | "lowest"; period: number }
+  | { kind: "open" | "high" | "low" | "close" | "volume" }
+  | { kind: Indicator; period: number }
   | { kind: "number"; value: number };
 
 export type Condition = {
@@ -23,13 +38,11 @@ const operators = {
 } as const;
 
 function describeOperand(value: Operand) {
-  if (value.kind === "close") return "close";
   if (value.kind === "number") {
     return value.value.toLocaleString("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
   }
-  const label =
-    value.kind === "highest" || value.kind === "lowest" ? value.kind : value.kind.toUpperCase();
-  return label + "(" + value.period + ")";
+  if (!("period" in value)) return value.kind;
+  return indicatorNames[value.kind] + "(" + value.period + ")";
 }
 
 function describeClause(clause: Clause): string {
@@ -59,6 +72,9 @@ function normalize(text: string) {
     .replace(/\bexponential moving average\b/g, "ema")
     .replace(/\bsimple moving average\b/g, "sma")
     .replace(/\brelative strength index\b/g, "rsi")
+    .replace(/\baverage true range\b/g, "atr")
+    .replace(/\bvolume +sma\b/g, "volumesma")
+    .replace(/\bsma\s*\(\s*volume\s*,\s*(\d+)\s*\)/g, "volumesma($1)")
     .split("\n");
 
   let result = "";
@@ -78,8 +94,10 @@ function normalize(text: string) {
     if (!line || /^(?:trading )?strategy(?: rules)?:?$/.test(line)) continue;
     // Comparison lists under a heading mean AND, unless the author gave a connector.
     if (
-      /(?:\d|\)|\bprice|\bclose|\boverbought|\boversold)[,;.]?$/.test(result) &&
-      /^(?:the\s+)?(?:price\b|close\b(?!\s+(?:when|if|the|position|trade))|closing\b|rsi|ema|sma|highest|lowest|\d+(?:-period)?\s*(?:ema|sma|rsi)|\()/.test(
+      /(?:\d|\)|\bprice|\bclose|\bopen|\bhigh|\blow|\bvolume|\boverbought|\boversold)[,;.]?$/.test(
+        result,
+      ) &&
+      /^(?:the\s+)?(?:price\b|close\b(?!\s+(?:when|if|the|my|position|trade|long|short))|open\b(?!\s+(?:a|long|short|buy|sell)\b)|closing\b|opening\b|high\b|low\b|volume\b|volumesma|rsi|ema|sma|atr|highest|lowest|\d+(?:-period)?\s*(?:ema|sma|rsi|atr|volumesma)|\()/.test(
         line,
       )
     ) {
@@ -121,6 +139,8 @@ export function parseStrategy(text: string): Strategy {
 
   function invalid(reason: string): never {
     const word = current();
+    if (word === "slippage")
+      throw Error("Enter slippage as a whole number from 0 to 100 bps, e.g. Slippage 5 bps.");
     if (
       ["stop", "stoploss", "take", "target", "sl", "tp", "risk", "leverage", "fee", "%"].includes(word)
     ) {
@@ -133,6 +153,17 @@ export function parseStrategy(text: string): Strategy {
 
   function operand(): Operand {
     take("the");
+    if (take("volume")) return { kind: "volume" };
+    if (take("open", "opening")) {
+      take("price");
+      return { kind: "open" };
+    }
+    const field = current();
+    if (field === "high" || field === "low") {
+      index++;
+      take("price");
+      return { kind: field };
+    }
     if (take("close", "closing", "price")) {
       if (tokens[index - 1] !== "price") take("price");
       return { kind: "close" };
@@ -145,10 +176,10 @@ export function parseStrategy(text: string): Strategy {
     if (/^\d/.test(current())) {
       const value = tokens[index++];
       const dashed = take("-");
-      if (dashed && !["period", "periods", "ema", "sma", "rsi"].includes(current()))
+      if (dashed && !["period", "periods"].includes(current()) && !isIndicator(current()))
         invalid("Use a period like 9-period EMA.");
       const labelled = take("period", "periods");
-      if (!dashed && !labelled && !["sma", "ema", "rsi"].includes(current())) {
+      if (!dashed && !labelled && !isIndicator(current())) {
         const amount = Number(value);
         if (amount > Number.MAX_SAFE_INTEGER || (amount === 0 && /[1-9]/.test(value))) {
           throw Error("Use a smaller price or fewer decimal places.");
@@ -159,9 +190,9 @@ export function parseStrategy(text: string): Strategy {
       period = value;
     }
     const kind = current();
-    if (kind !== "ema" && kind !== "sma" && kind !== "rsi" && kind !== "highest" && kind !== "lowest") {
+    if (!isIndicator(kind)) {
       invalid(
-        "Use close, a number or an indicator such as EMA(9), SMA(50), RSI(14), highest(20) or lowest(10).",
+        "Use open, high, low, close, volume, a number or an indicator such as EMA(9), volumeSMA(20) or ATR(14).",
       );
     }
     index++;
@@ -210,6 +241,7 @@ export function parseStrategy(text: string): Strategy {
   let count = 0;
   function comparison(): Condition {
     if (++count > 8) throw Error("Use up to 8 entry conditions and 8 exit conditions.");
+    const start = index;
     const left = operand();
     take("is");
     if (left.kind === "rsi") {
@@ -219,7 +251,17 @@ export function parseStrategy(text: string): Strategy {
     const op = operator();
     const right = operand();
     if (left.kind === "number" && right.kind === "number") {
-      throw Error("Compare at least one indicator or closing price in each condition.");
+      throw Error("Compare at least one candle value or indicator in each condition.");
+    }
+    // Volume is measured in units of the traded asset. Compare like units.
+    const isVolume = (kind: Operand["kind"]) => kind === "volume" || kind === "volumesma";
+    if (
+      (isVolume(left.kind) || isVolume(right.kind)) &&
+      ((!isVolume(left.kind) && left.kind !== "number") ||
+        (!isVolume(right.kind) && right.kind !== "number") ||
+        tokens.slice(start, index).includes("$"))
+    ) {
+      throw Error("Compare volume with volumeSMA(20) or a quantity in units of the coin.");
     }
     if (describeOperand(left) === describeOperand(right)) {
       throw Error("Compare different values, for example EMA(9) > EMA(21).");
@@ -320,7 +362,8 @@ export function parseStrategy(text: string): Strategy {
     if (!labelled && take("entry")) {
       take(":");
       if (
-        ["buy", "sell", "go", "enter", "open", "long", "short"].includes(current()) &&
+        (["buy", "sell", "go", "enter", "long", "short"].includes(current()) ||
+          (current() === "open" && ["long", "short", "buy", "sell", "a"].includes(tokens[index + 1]))) &&
         direction() !== side
       )
         invalid("The entry must match the declared direction.");

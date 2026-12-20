@@ -4,6 +4,7 @@ const names = {
   stop: "Stop loss",
   risk: "Risk per trade",
   fee: "Fee per side",
+  slippageBps: "Slippage",
   reward: "Risk/reward",
   target: "Take profit",
   symbol: "Market",
@@ -27,7 +28,10 @@ function setting(clause: string): Setting | undefined {
     .replace(/^(?:[-+*•]|\d+[.)])\s+/, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\s+/g, " ")
-    .replace(/^(?:a |an )?(stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee) (?:of |at )?/i, "$1 ")
+    .replace(
+      /^(?:a |an )?(stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee|slippage) (?:of |at )?/i,
+      "$1 ",
+    )
     .replace(/^r(?:isk)?\s*:\s*r(?:eward)?\b/i, "RR")
     .replace(/^([a-z][a-z /-]*?)\s*[:=]\s*/i, "$1 ");
 
@@ -54,6 +58,14 @@ function setting(clause: string): Setting | undefined {
   const leverage =
     text.match(/^leverage (\d+(?:\.\d+)?) ?[x×]?$/i) ?? text.match(/^(\d+(?:\.\d+)?) ?[x×] leverage$/i);
   if (leverage) return ["leverage", leverage[1]];
+
+  const slippage = text
+    .replace(/^(\d+) ?(bps?|basis points?) slippage$/i, "slippage $1 $2")
+    .match(/^slippage( per side)? (\d+) ?(?:bps?|basis points?)( per side)?$/i);
+  if (slippage && !(slippage[1] && slippage[3])) {
+    if (+slippage[2] > 100) throw Error("Use slippage between 0 and 100 bps.");
+    return ["slippageBps", String(Number(slippage[2]))];
+  }
 
   const ratio = text.match(
     /^(?:rr|risk(?: ?[/-] ?| (?:to )?)reward)(?: ratio)? 1 ?[:/] ?(\d+(?:\.\d+)?)$/i,
@@ -83,7 +95,7 @@ export function extractSettings(text: string): { rules: string; settings: Settin
   // Split only when a complete, labeled setting follows. Keep ordinary
   // AND conditions and conditional risk instructions in the original text.
   const separated = text.replace(
-    /\s+(?:with|and)\s+((?:an? )?(?:stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee) (?:of |at )?(?:\d+(?:\.\d+)?|\.\d+) ?(?:%|x|×|R))(?=\s*(?:$|[,;.\n]|and\b))/gi,
+    /\s+(?:with|and)\s+((?:an? )?(?:stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee|slippage) (?:of |at )?(?:\d+(?:\.\d+)?|\.\d+) ?(?:%|x|×|R|bps?|basis points?))(?=\s*(?:$|[,;.\n]|and\b))/gi,
     (original, clause) => (setting(clause) ? ", " + clause : original),
   );
   const parts = separated.split(/(\r\n?|\n|;|(?<!\d),|,(?!\d)|(?<!^[ \t]*\d+)\.(?!\d))/m);
@@ -101,7 +113,8 @@ export function extractSettings(text: string): { rules: string; settings: Settin
     }
     afterSetting = true;
     const [key, value] = match;
-    if (settings[key] !== undefined) throw Error(names[key] + " appears more than once. Keep one value.");
+    if (settings[key] !== undefined)
+      throw Error(names[key] + " appears more than once. Keep one value.");
     if (
       (key === "reward" && settings.target !== undefined) ||
       (key === "target" && settings.reward !== undefined)

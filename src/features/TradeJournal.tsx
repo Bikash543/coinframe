@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, BookOpenText, ChevronRight, Download, NotebookPen, X } from "lucide-react";
+import { ArrowRight, ChevronRight, Download, X } from "lucide-react";
 import { Coin } from "./Prices";
 import { price, short } from "@/lib/format";
 import type { Account, Closed } from "./engine";
@@ -17,6 +17,7 @@ import {
   reviewOf,
   tagLimit,
   tagLength,
+  tradeMetrics,
   type Filters,
 } from "./journal";
 import s from "./journal.module.css";
@@ -37,6 +38,24 @@ function money(v: number, signed = true) {
   if (Math.abs(v) < 1e-10) return "0.00";
   return (v < 0 ? "−" : signed ? "+" : "") + (Math.abs(v) < 0.005 ? "<0.01" : cash.format(Math.abs(v)));
 }
+const feeNumber = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
+function cost(amount?: number | null) {
+  if (amount == null) return "—";
+  const value = Math.abs(amount);
+  return (amount < 0 ? "−" : "") + (value > 0 && value < 0.00001 ? "<0.00001" : feeNumber.format(value));
+}
+function duration(ms: number | null) {
+  if (ms === null) return "—";
+  const minutes = Math.floor(ms / 60000);
+  if (!minutes) return Math.floor(ms / 1000) + "s";
+  if (minutes < 60) return minutes + "m";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + "h " + (minutes % 60) + "m";
+  return Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+}
+const ratio = (r: number | null) => (r === null ? "—" : "1 : " + money(r, false));
+const realized = (r: number | null) => (r === null ? "—" : money(r) + "R");
+
 function download(rows: Closed[]) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(
@@ -85,7 +104,9 @@ function Curve({ curve, net }: Summary) {
           onPointerLeave={() => setCursor(null)}
           onPointerMove={(event) => {
             const box = event.currentTarget.getBoundingClientRect();
-            setCursor(Math.max(0, Math.min(n, Math.round(((event.clientX - box.left) / box.width) * n))));
+            setCursor(
+              Math.max(0, Math.min(n, Math.round(((event.clientX - box.left) / box.width) * n))),
+            );
           }}
         >
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" className={tone(net)}>
@@ -155,20 +176,52 @@ function SummaryPanel({ rows }: { rows: Closed[] }) {
     <section className={"panel " + s.summary} aria-label="Paper trade performance">
       <div className={s.metrics}>
         <div>
-          <span>Realized P&amp;L · USDT</span>
+          <span>Net P&amp;L · USDT</span>
           <b className={tone(net)}>{money(net)}</b>
+        </div>
+        <div>
+          <span>Net ROI on margin</span>
+          <b className={tone(net)}>{data.roiPct === null ? "—" : money(data.roiPct) + "%"}</b>
         </div>
         <div>
           <span>Win rate</span>
           <b>{winRate === null ? "—" : (winRate * 100).toFixed(1) + "%"}</b>
         </div>
         <div>
-          <span>Avg. P&amp;L · USDT</span>
-          <b className={tone(net)}>{money(net / rows.length)}</b>
-        </div>
-        <div>
           <span>Max drawdown · USDT</span>
           <b>{money(drawdown, false)}</b>
+        </div>
+        <div>
+          <span>Fees paid · USDT</span>
+          <b>{cost(data.fees)}</b>
+          {data.feeCount < rows.length && (
+            <small>
+              {data.feeCount} of {rows.length} recorded
+            </small>
+          )}
+        </div>
+        <div>
+          <span>Funding paid · USDT</span>
+          <b>{cost(data.funding)}</b>
+          {data.incomplete > 0 ? (
+            <small>Partial funding history</small>
+          ) : (
+            data.fundingCount < rows.length && (
+              <small>
+                {data.fundingCount} of {rows.length} recorded
+              </small>
+            )
+          )}
+        </div>
+        <div>
+          <span>Avg. planned risk / reward</span>
+          <b>{ratio(data.avgPlannedRR)}</b>
+          {data.rrCount < rows.length && <small>{data.rrCount} valid plans</small>}
+        </div>
+        <div>
+          <span>Avg. realized R</span>
+          <b className={tone(data.avgRealizedR ?? 0)}>{realized(data.avgRealizedR)}</b>
+          {data.rCount < rows.length && <small>{data.rCount} with initial risk</small>}
         </div>
       </div>
       <div className={s.analytics}>
@@ -206,6 +259,14 @@ function SummaryPanel({ rows }: { rows: Closed[] }) {
             </span>
             <b>{losses}</b>
           </div>
+          <div className={s.row}>
+            <span title="Net wins divided by absolute net losses. Requires a loss.">Profit factor</span>
+            <b>{data.profitFactor === null ? "—" : money(data.profitFactor, false)}</b>
+          </div>
+          <div className={s.row}>
+            <span>Avg. net P&amp;L</span>
+            <b className={tone(net)}>{money(net / rows.length)} USDT</b>
+          </div>
         </div>
       </div>
     </section>
@@ -236,18 +297,37 @@ function ReviewDialog({
       document.body.style.overflow = old;
     };
   }, []);
+  const metrics = tradeMetrics(trade);
   const details = [
     ["Opened · UTC", timestamp.format(trade.opened)],
     ["Closed · UTC", timestamp.format(trade.closed)],
+    ["Time held", duration(metrics.durationMs)],
     ["Entry · USDT", price(trade.entry)],
     ["Exit · USDT", price(trade.exit)],
-    ["Take profit", trade.takeProfit ? price(trade.takeProfit) : "—"],
-    ["Stop loss", trade.stopLoss ? price(trade.stopLoss) : "—"],
+    ["Net ROI on margin", money(metrics.roiPct) + "%"],
     ["Margin · USDT", money(trade.margin, false)],
-    ["Return on margin", ((trade.profit / trade.margin) * 100).toFixed(2) + "%"],
+    ["Entry size · USDT", money(trade.margin * trade.leverage, false)],
+    ["Entry type", trade.entryLiquidity ?? "—"],
+    ["Initial stop", trade.entryPlan?.stopLoss ? price(trade.entryPlan.stopLoss) : "—"],
+    ["Initial target", trade.entryPlan?.takeProfit ? price(trade.entryPlan.takeProfit) : "—"],
+    ["Planned risk / reward", ratio(metrics.plannedRR)],
+    ["Initial risk · USDT", cost(metrics.risk)],
+    ["Planned reward · USDT", cost(metrics.reward)],
+    ["Realized R", realized(metrics.realizedR)],
+    ["Final stop", trade.stopLoss ? price(trade.stopLoss) : "—"],
+    ["Final target", trade.takeProfit ? price(trade.takeProfit) : "—"],
+    ["Funding paid · USDT", cost(trade.fundingPaid) + (trade.fundingIncomplete ? " · partial" : "")],
+    ["Entry fee · USDT", cost(trade.entryFee)],
+    ["Exit fee · USDT", cost(trade.exitFee)],
+    ["Fees paid · USDT", cost(metrics.fees)],
   ];
   return (
-    <dialog ref={ref} className="popup" aria-label="Trade review" onCancel={() => dismiss(false)}>
+    <dialog
+      ref={ref}
+      className={"popup " + s.dialog}
+      aria-label="Trade review"
+      onCancel={() => dismiss(false)}
+    >
       <form
         className={"popup-content " + s.form}
         onSubmit={(e) => {
@@ -276,7 +356,7 @@ function ReviewDialog({
           <span>
             {trade.side} · {trade.leverage}× · {reason(trade)}
           </span>
-          <strong className={tone(trade.profit)}>{money(trade.profit)} USDT</strong>
+          <strong className={tone(trade.profit)}>Net P&amp;L {money(trade.profit)} USDT</strong>
         </div>
         <dl className={s.details}>
           {details.map(([name, value]) => (
@@ -345,13 +425,14 @@ function TradeJournal({ account, store, privateMode }: Props) {
   if (!history.length)
     return (
       <section className={"panel " + s.empty}>
-        <BookOpenText size={35} strokeWidth={1.6} />
-        <h2>Start your trade journal</h2>
-        <p>
-          {account.positions.length
-            ? "You have open positions. Close a paper trade to review it here."
-            : "Open and close a paper trade to see your results, tag your setup and record what you learned."}
-        </p>
+        <div>
+          <h2>No closed trades yet</h2>
+          <p>
+            {account.positions.length
+              ? "Your open positions will appear here when they close."
+              : "After a paper trade closes, you can review its return and add notes and tags."}
+          </p>
+        </div>
         <Link className="primary" href="/paper-trading">
           Go to paper trading <ArrowRight size={15} />
         </Link>
@@ -378,11 +459,13 @@ function TradeJournal({ account, store, privateMode }: Props) {
   }
   return (
     <div className={s.workspace}>
-      <div className={s.row}>
+      <div className={s.toolbar}>
         <div className={s.filters}>
           {filter("market", "All markets", markets)}
           {filter("side", "Both sides", ["Long", "Short"])}
           {filter("outcome", "All outcomes", ["Win", "Loss", "Flat"])}
+          {filter("exit", "All exits", [...new Set(history.map(reason))].sort())}
+          {filter("review", "All reviews", ["Needs review", "Reviewed"])}
           {(tags.length > 0 || filters.tag) && filter("tag", "All tags", tags)}
           {Object.values(filters).some(Boolean) && (
             <button
@@ -414,27 +497,31 @@ function TradeJournal({ account, store, privateMode }: Props) {
       <section className={"panel " + s.history} aria-label="Closed paper trades">
         <div className={s.row}>
           <h2>
-            Closed trades{" "}
+            Closed trades
             <span>
               {visible.length} of {history.length}
             </span>
           </h2>
           <span role="status">{updated}</span>
-          <span>Newest first · UTC</span>
+          <span>Newest first · USDT · UTC</span>
         </div>
         {!visible.length && <p className="empty">No trades match. Try clearing your filters.</p>}
         {visible.length > 0 && (
           <div className={s.columns} aria-hidden="true">
             <span>Market</span>
-            <span>Closed</span>
-            <span>Side</span>
-            <span>Exit reason</span>
-            <span>P&amp;L · USDT</span>
+            <span>Closed · UTC</span>
+            <span>Planned R:R</span>
+            <span>Realized R</span>
+            <span>Fees paid</span>
+            <span>Funding paid</span>
+            <span>Net ROI</span>
+            <span>Net P&amp;L</span>
             <span>Review</span>
           </div>
         )}
         {visible.map((t) => {
           const { note, tags } = reviewOf(t);
+          const m = tradeMetrics(t);
           return (
             <button
               key={t.id}
@@ -447,25 +534,55 @@ function TradeJournal({ account, store, privateMode }: Props) {
             >
               <span className={s.market}>
                 <Coin symbol={t.symbol} size={23} />
-                <b>
-                  {t.symbol}
-                  <small>/USDT</small>
+                <span>
+                  <b>
+                    {t.symbol}
+                    <small>/USDT</small>
+                  </b>
+                  <small className={s.sub}>
+                    {t.side} · {t.leverage}×
+                  </small>
+                </span>
+              </span>
+              <span className={s.closed}>
+                <time>{timestamp.format(t.closed)}</time>
+                <small className={s.sub}>
+                  {reason(t)} · {duration(m.durationMs)}
+                </small>
+              </span>
+              <span className={s.value}>
+                <small>Planned R:R</small>
+                {ratio(m.plannedRR)}
+              </span>
+              <span className={s.value}>
+                <small>Realized R</small>
+                {realized(m.realizedR)}
+              </span>
+              <span className={s.value}>
+                <small>Fees paid</small>
+                {cost(m.fees)}
+              </span>
+              <span className={s.value}>
+                <small>Funding paid</small>
+                {cost(t.fundingPaid)}
+                {t.fundingIncomplete ? "*" : ""}
+              </span>
+              <span className={s.returns}>
+                <b className={s.roi + " " + tone(t.profit)}>
+                  <span className="sr-only">Net ROI </span>
+                  {money(m.roiPct)}%
+                </b>
+                <b className={s.pnl + " " + tone(t.profit)}>
+                  <span className="sr-only">Net P&amp;L </span>
+                  {money(t.profit)}
+                  <span className="sr-only"> USDT</span>
                 </b>
               </span>
-              <time>{timestamp.format(t.closed)}</time>
-              <span className={s.side}>
-                {t.side} · {t.leverage}×
-              </span>
-              <span className={s.reason}>{reason(t)}</span>
-              <b className={s.pnl + " " + tone(t.profit)}>
-                {money(t.profit)}
-                <span className="sr-only"> USDT</span>
-              </b>
               <span className={s.review}>
                 {note || tags.length ? (
                   <>
-                    <NotebookPen size={15} />
-                    <span className="sr-only">Edit review</span>
+                    <span>Edit</span>
+                    <span className="sr-only"> review</span>
                   </>
                 ) : (
                   <span>
@@ -486,10 +603,19 @@ function TradeJournal({ account, store, privateMode }: Props) {
         })}
       </section>
       <p className={s.note}>
-        Results use matching trades from your last 100 closed paper trades. Drawdown measures the largest
-        drop from a cumulative P&amp;L peak. Fees, funding and slippage are excluded. CSV includes your
-        notes and tags.
+        Net ROI divides net P&amp;L by total margin on the matching trades from your last 100 closes.
+        Fees and recorded funding are already included. Negative funding means a credit. A dash means
+        unavailable. An asterisk marks incomplete funding.
       </p>
+      <details className={s.note}>
+        <summary>How to read these metrics</summary>
+        <p>
+          Profit factor divides the sum of net wins by absolute net losses. It requires at least one
+          loss. Planned risk and reward use the stop and target at entry, including trading fees. A 1 : 2
+          plan targets twice the initial risk. Realized R divides net P&amp;L by that initial risk. Later
+          edits never change the plan. Averages skip trades without the required levels.
+        </p>
+      </details>
       {editing && history.some((trade) => trade.id === editing.id) && (
         <ReviewDialog
           trade={editing}

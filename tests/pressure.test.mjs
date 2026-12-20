@@ -94,3 +94,9 @@ test("a split sample stays mixed and the highlighted flag favors net USDT over t
   assert.equal(quiet.strongest, undefined);
   assert.equal(pressureSummary(scan([...a, ...b, ...group("ETH", 16, 36)])).state, "Buying");
 });
+
+test("overlapping snapshots cannot fake a full sample or reorder the latest 20 fills", () => {
+  const rows = group("BTC", 14, 44);
+  assert.deepEqual(scan([...rows].reverse()), scan(rows));
+  assert.equal(scan([...rows.slice(1), ...rows.slice(1)]).length, 0);
+});

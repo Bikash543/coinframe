@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { CloudCheck, CloudOff, LoaderCircle } from "lucide-react";
 import { database } from "./WatchAccount";
-import { parseAccount, type Account } from "./engine";
+import { parseAccount, startingCash, type Account } from "./engine";
 import { paperStore } from "./paperSync";
 import s from "./paperCloud.module.css";
 
@@ -81,7 +81,9 @@ export function usePaperAccount(owner: string, visible: boolean) {
 function summary(a: Account) {
   return (
     a.balance.toLocaleString("en-US", { maximumFractionDigits: 2 }) +
-    " USDT · " +
+    " USDT · started with " +
+    (a.startingBalance ?? startingCash).toLocaleString("en-US") +
+    " · " +
     a.positions.length +
     " open · " +
     a.pending.length +

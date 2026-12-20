@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   heatmapRows,
+  freshQuotes,
   marketSummary,
   heatBand,
   marketTiles,
@@ -113,4 +114,23 @@ test("arrow keys move between adjacent tiles without wrapping", () => {
   assert.equal(neighbor(tiles, tiles[0], "ArrowRight").symbol, "C");
   assert.equal(neighbor(tiles, tiles[0], "ArrowDown").symbol, "B");
   assert.equal(neighbor(tiles, tiles[3], "ArrowUp").symbol, "C");
+});
+
+test("watchlist, search and landing keep only the latest validated quote for a symbol", () => {
+  const fresh = quote("BTC", 0, -1, now);
+  const late = quote("BTC", 500, 2, now - 12000);
+  assert.deepEqual(
+    freshQuotes(
+      [
+        fresh,
+        late,
+        quote("OLD", 1, 1, now - 90001),
+        quote("FUTURE", 1, 1, now + 5001),
+        quote("INVALID", Infinity),
+      ],
+      now,
+    ),
+    [fresh],
+  );
+  assert.deepEqual(freshQuotes([fresh], 0), []);
 });

@@ -1,11 +1,12 @@
 "use client";
 import { memo, useEffect, useMemo, useState } from "react";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, Pause, Play, RefreshCw } from "lucide-react";
+import { periods, type Period } from "@/lib/derivativeBias";
 import { clock, short } from "@/lib/format";
 import { usePerpetual } from "@/lib/usePerpetual";
-import type { LiquidationOrder } from "@/lib/perpetualStream";
+import { staleAfter, type LiquidationOrder } from "@/lib/perpetualStream";
 import type { DerivativePoint, FundingRecord, DerivativesSnapshot } from "@/lib/derivatives";
-import { accountShares, liquidationWindow } from "./positioning";
+import { accountShares, interestChange, liquidationWindow } from "./positioning";
 import { levelPrice } from "./heatGrid";
 import s from "./derivatives.module.css";
 
@@ -76,17 +77,26 @@ function useSnapshot(symbol: string) {
   return { data, busy, failed, retry: () => setRevision((i) => i + 1) };
 }
 
-const Liquidations = memo(function Liquidations({ points }: { points: DerivativePoint[] }) {
-  const [minutes, setMinutes] = useState<15 | 60 | 240>(60);
+const Liquidations = memo(function Liquidations({
+  points,
+  through,
+  minutes,
+  setMinutes,
+}: {
+  minutes: Period;
+  setMinutes: (period: Period) => void;
+  points: DerivativePoint[];
+  through: number;
+}) {
   const [chosen, setChosen] = useState<number | null>(null);
-  const stats = useMemo(() => liquidationWindow(points, minutes), [points, minutes]);
+  const stats = useMemo(() => liquidationWindow(points, minutes, through), [points, minutes, through]);
   const selected = stats?.buckets.find((b) => b.time === chosen);
   return (
     <section className={"panel " + s.card} aria-label="Liquidation tracker">
       <div className={s.heading}>
-        <h2>Liquidation tracker</h2>
+        <h2>Liquidations</h2>
         <div className="tabs" role="group" aria-label="Liquidation window">
-          {([15, 60, 240] as const).map((n) => (
+          {periods.map((n) => (
             <button
               key={n}
               aria-pressed={n === minutes}
@@ -102,10 +112,10 @@ const Liquidations = memo(function Liquidations({ points }: { points: Derivative
       </div>
       <div className={s.amounts}>
         <div>
-          Longs liquidated<b className="negative">{stats?.observed ? short(stats.longs) : "—"}</b>
+          Longs<b className="negative">{stats?.observed ? short(stats.longs) : "—"}</b>
         </div>
         <div>
-          Shorts liquidated<b className="positive">{stats?.observed ? short(stats.shorts) : "—"}</b>
+          Shorts<b className="positive">{stats?.observed ? short(stats.shorts) : "—"}</b>
         </div>
         <div>
           {stats && stats.observed < minutes ? "Recorded" : "Total"} · USDT
@@ -137,7 +147,9 @@ const Liquidations = memo(function Liquidations({ points }: { points: Derivative
                   onFocus={() => setChosen(b.time)}
                   onClick={() => setChosen(b.time)}
                   tabIndex={
-                    i === (selected ? stats.buckets.indexOf(selected) : stats.buckets.length - 1) ? 0 : -1
+                    i === (selected ? stats.buckets.indexOf(selected) : stats.buckets.length - 1)
+                      ? 0
+                      : -1
                   }
                   onKeyDown={(e) => {
                     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -184,14 +196,14 @@ const Liquidations = memo(function Liquidations({ points }: { points: Derivative
               </>
             ) : (
               <>
-                {stats.span}m bars · {stats.observed} of {minutes} minutes · Through {clock(stats.end)}{" "}
-                UTC {stats.observed < minutes && "· Partial totals"}
+                {stats.span}m bars · {stats.observed} of {minutes} minutes · Window ends{" "}
+                {clock(stats.end)} UTC {stats.observed < minutes && "· Partial totals"}
               </>
             )}
           </p>
         </div>
       ) : (
-        <div className={s.empty}>No recent liquidation totals available.</div>
+        <div className={s.empty}>No recent liquidation totals.</div>
       )}
     </section>
   );
@@ -271,15 +283,25 @@ const FundingHistory = memo(function FundingHistory({ history }: { history: Fund
 });
 
 const Tape = memo(function Tape({ events, live }: { events: LiquidationOrder[]; live: boolean }) {
+  const [paused, setPaused] = useState<LiquidationOrder[] | null>(null);
+  const visible = paused ?? events;
   return (
     <section className={"panel " + s.card} aria-label="Liquidation orders">
       <div className={s.heading}>
         <h2>Liquidation orders</h2>
-        <span className={s.state} data-live={live}>
-          {live ? "Listening" : "Offline"}
-        </span>
+        <div className={s.row}>
+          <span className={s.state} data-live={live && !paused}>
+            {paused ? "Paused" : live ? "Listening" : "Offline"}
+          </span>
+          {visible.length > 0 && (
+            <button className="link" onClick={() => setPaused(paused ? null : events)}>
+              {paused ? <Play size={13} /> : <Pause size={13} />}
+              {paused ? "Resume" : "Pause"}
+            </button>
+          )}
+        </div>
       </div>
-      {!events.length ? (
+      {!visible.length ? (
         <div className={s.empty}>
           {live ? "Waiting for a liquidation on this contract." : "Waiting for the live order stream."}
         </div>
@@ -288,15 +310,15 @@ const Tape = memo(function Tape({ events, live }: { events: LiquidationOrder[]; 
           <table>
             <thead>
               <tr>
-                <th>Time · UTC</th>
-                <th>Price · USDT</th>
-                <th>Contracts</th>
+                <th scope="col">Time · UTC</th>
+                <th scope="col">Price · USDT</th>
+                <th scope="col">Contracts</th>
               </tr>
             </thead>
             <tbody>
-              {events.map((e, i) => (
+              {visible.map((e, i) => (
                 <tr key={e.time + "-" + i}>
-                  <td>{clock(e.time)}</td>
+                  <td title={new Date(e.time).toUTCString()}>{clock(e.time)}</td>
                   <td>{levelPrice(e.price)}</td>
                   <td>{Math.abs(e.size).toLocaleString("en-US", { maximumFractionDigits: 10 })}</td>
                 </tr>
@@ -306,84 +328,129 @@ const Tape = memo(function Tape({ events, live }: { events: LiquidationOrder[]; 
         </div>
       )}
       <p className={s.info}>
-        Latest 50 received orders this session. Minute totals are calculated separately.
+        {visible[0] ? "Latest order " + date(visible[0].time) + " UTC. " : ""}Up to 50 orders this
+        session. Minute totals are separate.
       </p>
     </section>
   );
 });
 
-export default memo(function Derivatives({ symbol, now }: { symbol: string; now: number }) {
+export default memo(function Derivatives({
+  symbol,
+  now,
+  period,
+  setPeriod,
+}: {
+  symbol: string;
+  now: number;
+  period: Period;
+  setPeriod: (n: Period) => void;
+}) {
   const { data, busy, failed, retry } = useSnapshot(symbol);
   const feed = usePerpetual(data?.contract ?? null);
-  const live = feed.ticker && now - feed.ticker.time < 20000 ? feed.ticker : null;
+  const live =
+    feed.status === "live" &&
+    feed.ticker &&
+    now > 0 &&
+    feed.ticker.time <= now + 5000 &&
+    now - feed.ticker.time < staleAfter
+      ? feed.ticker
+      : null;
   const funding =
-    data?.funding && data.funding.next > now && now - data.funding.asOf < 60000 ? data.funding : null;
+    data?.funding &&
+    now > 0 &&
+    data.funding.asOf <= now + 5000 &&
+    data.funding.next > now &&
+    now - data.funding.asOf < 60000
+      ? data.funding
+      : null;
   const rate = live?.rate ?? funding?.rate;
   const mark = live?.mark ?? funding?.mark;
   const index = live?.index ?? funding?.index;
   const latest = data?.points.at(-1);
-  const point = latest && now - latest.time <= 300000 ? latest : null;
+  const point =
+    latest && now > 0 && latest.time <= now + 5000 && now - latest.time <= 300000 ? latest : null;
+  const oiDelta = interestChange(data?.points ?? empty, point);
+  const through = point?.time ?? 0;
   const asOf = live?.time ?? funding?.asOf;
   return (
     <>
-      <div className={s.heading}>
-        <div className={s.row}>
-          <h2>{data?.contract ?? symbol + "/USDT"} · Gate perpetual</h2>
-          <span className={s.state} data-live={!!live}>
-            {live ? "Live" : funding ? "Snapshot" : !data && busy ? "Connecting" : "Unavailable"}
-          </span>
-          {asOf && <small>{clock(asOf)} UTC</small>}
+      <section className={"panel " + s.contract} aria-label="Perpetual contract">
+        <div className={s.heading}>
+          <div className={s.row}>
+            <h2 title={data?.contract ?? undefined}>
+              {data?.contract?.replace("_", "/") ?? symbol + "/USDT"} · Gate perpetual
+            </h2>
+            <span className={s.state} data-live={!!live}>
+              {live ? "Live" : funding ? "Snapshot" : !data && busy ? "Connecting" : "Unavailable"}
+            </span>
+            {asOf && <small>{clock(asOf)} UTC</small>}
+          </div>
+          <button className="control" disabled={busy} onClick={retry}>
+            <RefreshCw size={13} />
+            {busy ? "Updating…" : "Refresh"}
+          </button>
         </div>
-        <button className="control" disabled={busy} onClick={retry}>
-          <RefreshCw size={13} />
-          {busy ? "Updating…" : "Refresh"}
-        </button>
-      </div>
-      {((!data && !busy) || failed || (data && !data.contract) || (data?.contract && !point)) && (
-        <p role="status" className="offline-note">
-          {failed || !data
-            ? "Could not refresh Gate data. Retrying automatically."
-            : !data.contract
-              ? "No verified Gate perpetual is available for this market. Try another coin or refresh."
-              : "Waiting for recent Gate contract statistics. Unavailable readings are left blank."}
-        </p>
-      )}
-      <div className={s.metrics}>
-        <div className={"panel " + s.metric}>
-          <span>Funding rate</span>
-          <strong>{rate == null ? "—" : percent(rate)}</strong>
-          <small>
-            {rate == null
-              ? "Rate unavailable"
-              : rate > 0
-                ? "Longs pay shorts"
-                : rate < 0
-                  ? "Shorts pay longs"
-                  : "Zero funding rate"}
-          </small>
+        {((!data && !busy) || failed || (data && !data.contract) || (data?.contract && !point)) && (
+          <p role="status" className={"offline-note " + s.notice}>
+            {failed || !data
+              ? "Could not refresh Gate data. Retrying automatically."
+              : !data.contract
+                ? "No verified Gate perpetual for this market. Try another coin or refresh."
+                : "Waiting for recent Gate contract data. Dashes mark unavailable values."}
+          </p>
+        )}
+        <div className={s.metrics}>
+          <div className={s.metric}>
+            <span>Funding rate</span>
+            <strong>{rate == null ? "—" : percent(rate)}</strong>
+            <small>
+              {rate == null
+                ? "Rate unavailable"
+                : rate > 0
+                  ? "Longs pay shorts"
+                  : rate < 0
+                    ? "Shorts pay longs"
+                    : "Zero funding rate"}
+            </small>
+          </div>
+          <div className={s.metric}>
+            <span>Next funding</span>
+            <strong>{funding && now ? timer(funding.next - now) : "—"}</strong>
+            <small>
+              {funding
+                ? clock(funding.next) + " UTC · " + funding.intervalHours + "h"
+                : "Schedule unavailable"}
+            </small>
+          </div>
+          <div className={s.metric}>
+            <span>Mark price · USDT</span>
+            <strong>{mark ? levelPrice(mark) : "—"}</strong>
+            <small>Index · {index ? levelPrice(index) : "—"}</small>
+          </div>
+          <div className={s.metric}>
+            <span>Open interest · USDT</span>
+            <strong>{point?.oi == null ? "—" : short(point.oi)}</strong>
+            <small>
+              {oiDelta !== null && (
+                <span>
+                  {oiDelta > 0 ? "+" : ""}
+                  {oiDelta.toFixed(2)}% 1h ·{" "}
+                </span>
+              )}
+              {point?.oi != null ? clock(point.time) + " UTC" : "No recent sample"}
+            </small>
+          </div>
         </div>
-        <div className={"panel " + s.metric}>
-          <span>Next funding</span>
-          <strong>{funding && now ? timer(funding.next - now) : "—"}</strong>
-          <small>
-            {funding
-              ? clock(funding.next) + " UTC · " + funding.intervalHours + "h cycle"
-              : "Schedule unavailable"}
-          </small>
-        </div>
-        <div className={"panel " + s.metric}>
-          <span>Mark price · USDT</span>
-          <strong>{mark ? levelPrice(mark) : "—"}</strong>
-          <small>Index · {index ? levelPrice(index) : "—"}</small>
-        </div>
-        <div className={"panel " + s.metric}>
-          <span>Open interest · USDT</span>
-          <strong>{point?.oi == null ? "—" : short(point.oi)}</strong>
-          <small>{point ? "As of " + clock(point.time) + " UTC" : "No recent sample"}</small>
-        </div>
-      </div>
+      </section>
       <div className={s.pair}>
-        <Liquidations points={point && data ? data.points : empty} />
+        <Liquidations
+          key={period}
+          minutes={period}
+          setMinutes={setPeriod}
+          points={point && data ? data.points : empty}
+          through={through}
+        />
         <section className={"panel " + s.card} aria-label="Long/short ratio">
           <div className={s.heading}>
             <h2>Long/short ratio</h2>
@@ -392,8 +459,7 @@ export default memo(function Derivatives({ symbol, now }: { symbol: string; now:
           <PositionSplit label="All accounts" ratio={point?.ratio} />
           <PositionSplit label="Top trader accounts" ratio={point?.topRatio} />
           <p className={s.info}>
-            Long accounts divided by short accounts. A ratio of 1 means equal counts. Position sizes may
-            differ.
+            A ratio of 1 means equal numbers of long and short accounts. Position sizes may differ.
           </p>
         </section>
       </div>
@@ -406,10 +472,12 @@ export default memo(function Derivatives({ symbol, now }: { symbol: string; now:
         <p>
           All contract readings come from Gate USDT perpetuals. Spot quotes in the selector can differ.
           Funding is the current rate for the displayed cycle and can change before settlement. Each
-          history bar shows a settled rate.
+          history bar shows a settled rate. Open interest change compares two USDT values exactly one
+          hour apart. Price changes affect both values.
         </p>
         <p>
-          Long and short liquidation volumes use completed UTC minutes. Red bars above the center show
+          The contract and overall liquidation charts share one duration. Each uses its latest available
+          completed UTC minute, so the displayed end times can differ. Red bars above the center show
           longs, green bars below show shorts. Shading marks missing minutes. Reported totals exclude
           gaps. The live order list can miss events during disconnections.
         </p>

@@ -1,6 +1,23 @@
 import type { Candle } from "@/lib/market";
 
+export type Check = {
+  name: string;
+  passed: boolean | null;
+  target: string;
+};
+
 export type Analysis = {
+  strong: boolean;
+  rangeEvent: "Low reclaimed" | "High rejected" | null;
+  atr: number | null;
+  distance: number | null;
+  priceTrend: "Bullish" | "Bearish" | "Sideways" | null;
+  rangeStatus: "Breakout" | "Breakdown" | "Inside range" | null;
+  adx: number | null;
+  rangeHigh: number | null;
+  rangeLow: number | null;
+  direction: "Up" | "Down" | "Flat" | null;
+  checks: Check[];
   state: "Long bias" | "Short bias" | "Wait" | "Unavailable";
   emaFast: number | null;
   emaSlow: number | null;
@@ -14,6 +31,17 @@ export type Analysis = {
 function unavailable(reason: string): Analysis & { state: "Unavailable" } {
   return {
     state: "Unavailable",
+    strong: false,
+    priceTrend: null,
+    rangeEvent: null,
+    atr: null,
+    distance: null,
+    rangeStatus: null,
+    adx: null,
+    rangeHigh: null,
+    rangeLow: null,
+    direction: null,
+    checks: [],
     emaFast: null,
     emaSlow: null,
     rsi: null,
@@ -46,6 +74,25 @@ function rsi14(rows: Candle[]) {
   return gain + loss === 0 ? 50 : 100 * (gain / (gain + loss));
 }
 
+// Wilder's directional movement. The first ADX needs 14 DX readings
+// after the initial 14 changes. True range cancels in the DX ratio.
+function movement(rows: Candle[]) {
+  let plus = 0,
+    minus = 0,
+    adx = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const up = rows[i].high - rows[i - 1].high;
+    const down = rows[i - 1].low - rows[i].low;
+    const period = Math.min(14, i);
+    plus += ((up > 0 && up > down ? up : 0) - plus) / period;
+    minus += ((down > 0 && down > up ? down : 0) - minus) / period;
+    if (i < 14) continue;
+    const dx = plus + minus === 0 ? 0 : 100 * (Math.abs(plus - minus) / (plus + minus));
+    adx += (dx - adx) / Math.min(i - 13, 14);
+  }
+  return { adx: rows.length >= 28 ? adx : null, direction: Math.sign(plus - minus) };
+}
+
 // The caller supplies the OI percentage change over this same closed interval.
 // OI is a participation filter. Direction comes from price and momentum.
 export function analyze(
@@ -61,31 +108,48 @@ type SpotCondition = Omit<Analysis, "state"> & { state: "Rising" | "Falling" | "
 
 export function confirmInterest(spot: SpotCondition, oiChange: number | null): Analysis {
   if (spot.state === "Unavailable") return unavailable(spot.reason);
-  if (oiChange === null || !Number.isFinite(oiChange))
-    return { ...spot, state: "Wait", reason: "Matching open interest data is missing." };
-  if (oiChange <= 0) return { ...spot, state: "Wait", reason: "Open interest was flat or fell." };
-  if (spot.state === "Wait") return { ...spot, state: "Wait" };
+  const oi = oiChange !== null && Number.isFinite(oiChange) ? oiChange > 0 : null;
+  const checks = [...spot.checks];
+  checks.splice(3, 0, { name: "Open interest", passed: oi, target: "Above 0%" });
+  if (spot.state === "Wait" || !oi) {
+    const reason =
+      spot.state === "Wait"
+        ? spot.reason
+        : oi === null
+          ? "Waiting for open interest at this close."
+          : "Open interest was flat or fell.";
+    return { ...spot, checks, strong: false, state: "Wait", reason };
+  }
   return {
     ...spot,
+    checks,
     state: spot.state === "Rising" ? "Long bias" : "Short bias",
-    reason: spot.reason + " Open interest rose.",
+    reason: spot.strong
+      ? "All four core checks passed, with a strong trend and a close outside the previous range."
+      : "Price, RSI, volume and open interest agree. The breakout checks are incomplete.",
   };
 }
 
 export function spotConditions(candles: Candle[], minutes: number, now: number): SpotCondition {
-  if (![5, 15, 60].includes(minutes) || !Number.isFinite(now) || now <= 0) {
-    return unavailable("Choose a 5m, 15m or 1h interval with a valid timestamp.");
+  if (![5, 15, 60, 240, 1440].includes(minutes) || !Number.isFinite(now) || now <= 0) {
+    return unavailable("Choose a supported chart interval with a valid timestamp.");
   }
   const step = minutes * 60;
   const boundary = Math.floor(now / (step * 1000)) * step;
   // Ignore the current, still-forming candle, including any provisional values.
-  const rows = candles.at(-1)?.time === boundary ? candles.slice(0, -1) : candles;
+  // The scanner requests 120 bars including the developing one. Keep the
+  // same completed window if the next provisional bar hasn't arrived yet.
+  const end = candles.length - (candles.at(-1)?.time === boundary ? 1 : 0);
+  const rows = candles.slice(Math.max(0, end - 119), end);
   if (rows.length < 21) return unavailable("At least 21 closed candles are needed.");
   const last = rows[rows.length - 1];
-  if (last?.time !== boundary - step) return unavailable("The latest closed candle is missing or stale.");
+  if (last?.closed === false) return unavailable("The exchange has not finalized this candle yet.");
+  if (last?.time !== boundary - step)
+    return unavailable("The latest closed candle is missing or stale.");
   for (const [index, bar] of rows.entries()) {
     if (
       !bar ||
+      bar.closed === false ||
       bar.time !== boundary - (rows.length - index) * step ||
       ![bar.open, bar.close, bar.low, bar.high, bar.volume].every(Number.isFinite) ||
       bar.low <= 0 ||
@@ -108,34 +172,253 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
   if (![emaFast, emaSlow, rsi, volumeRatio, priceChange].every(Number.isFinite)) {
     return unavailable("Candle values are outside the supported range.");
   }
-  const metrics = { emaFast, emaSlow, rsi, volumeRatio, priceChange, closedAt: boundary * 1000 };
-  if (volumeRatio < 1.2) {
-    return { ...metrics, state: "Wait", reason: "Volume was below 1.2× the previous 20-bar average." };
-  }
-  if (last.close > emaFast && emaFast > emaSlow && priceChange > 0 && rsi >= 55) {
-    return {
-      ...metrics,
-      state: "Rising",
-      reason:
-        "Price rose and closed above EMA 9 and EMA 21. RSI was at least 55 and volume was elevated.",
-    };
-  }
-  if (last.close < emaFast && emaFast < emaSlow && priceChange < 0 && rsi <= 45) {
-    return {
-      ...metrics,
-      state: "Falling",
-      reason:
-        "Price fell and closed below EMA 9 and EMA 21. RSI was 45 or lower and volume was elevated.",
-    };
-  }
-  return { ...metrics, state: "Wait", reason: "The latest price move, EMA trend and RSI do not agree." };
+  const prior = rows.slice(-21, -1);
+  const rangeHigh = Math.max(...prior.map((b) => b.high));
+  const rangeLow = Math.min(...prior.map((b) => b.low));
+  // Compare with completed ranges only. The current impulse cannot inflate
+  // its own volatility baseline or lower the relative volume threshold.
+  const atr =
+    rows.slice(-15, -1).reduce((sum, bar, i) => {
+      const prev = rows[rows.length - 16 + i].close;
+      return sum + (Math.max(bar.high, prev) - Math.min(bar.low, prev));
+    }, 0) / 14;
+  const units = atr > 0 ? Math.abs(last.close - emaFast) / atr : NaN;
+  const distance = Number.isFinite(units) ? units : null;
+  const rangeEvent = rejectedLevel(last, rangeLow, rangeHigh, volumeRatio);
+  const move = movement(rows);
+  const side = Math.sign(emaFast - emaSlow);
+  const direction: Analysis["direction"] = side > 0 ? "Up" : side < 0 ? "Down" : "Flat";
+  const priceTrend =
+    side > 0 && last.close > emaFast
+      ? "Bullish"
+      : side < 0 && last.close < emaFast
+        ? "Bearish"
+        : "Sideways";
+  const rangeStatus =
+    last.close > rangeHigh ? "Breakout" : last.close < rangeLow ? "Breakdown" : "Inside range";
+  const trend = priceTrend !== "Sideways" && priceChange * side > 0;
+  const momentum = side > 0 ? rsi >= 55 : side < 0 && rsi <= 45;
+  const volume = volumeRatio >= 1.2;
+  const trending = move.adx === null ? null : move.adx > 25 && move.direction === side && side !== 0;
+  const breakout = side > 0 ? rangeStatus === "Breakout" : side < 0 && rangeStatus === "Breakdown";
+  const checks = [
+    {
+      name: "Price trend",
+      passed: trend,
+      target: side > 0 ? "Up, above EMA 9" : side < 0 ? "Down, below EMA 9" : "Needs a trend",
+    },
+    {
+      name: "RSI (14)",
+      passed: momentum,
+      target: side > 0 ? "At least 55" : side < 0 ? "45 or below" : "Needs a trend",
+    },
+    { name: "Relative volume", passed: volume, target: "At least 1.2×" },
+    { name: "Trend strength", passed: trending, target: "ADX > 25, DI aligned" },
+    {
+      name: "Range break",
+      passed: breakout,
+      target: side > 0 ? "Above prior 20 highs" : side < 0 ? "Below prior 20 lows" : "Needs a trend",
+    },
+  ];
+  const ready = trend && momentum && volume;
+  return {
+    emaFast,
+    emaSlow,
+    priceTrend,
+    rangeStatus,
+    rangeEvent,
+    atr,
+    distance,
+    rsi,
+    volumeRatio,
+    priceChange,
+    closedAt: boundary * 1000,
+    rangeHigh,
+    rangeLow,
+    adx: move.adx,
+    direction,
+    checks,
+    state: !ready ? "Wait" : side > 0 ? "Rising" : "Falling",
+    strong: ready && trending === true && breakout,
+    reason: !trend
+      ? "Price and the moving averages do not agree."
+      : !momentum
+        ? "RSI does not confirm the trend."
+        : !volume
+          ? "Volume is below 1.2× the previous 20-bar average."
+          : "The spot price, momentum and volume agree.",
+  };
+}
+
+// A failed break needs a single-sided sweep, a close back inside the
+// old range, a directional body and a finish in the outer third of the bar.
+export function rejectedLevel(bar: Candle, low: number, high: number, volumeRatio: number) {
+  if (
+    bar.closed === false ||
+    ![low, high, volumeRatio, bar.open, bar.high, bar.low, bar.close].every(Number.isFinite) ||
+    !(volumeRatio >= 1.2) ||
+    !(low < high) ||
+    !(bar.high > bar.low) ||
+    bar.close <= low ||
+    bar.close >= high
+  )
+    return null;
+  const finish = (bar.close - bar.low) / (bar.high - bar.low);
+  if (bar.low < low && bar.high <= high && bar.close > bar.open && finish >= 2 / 3)
+    return "Low reclaimed" as const;
+  if (bar.high > high && bar.low >= low && bar.close < bar.open && finish <= 1 / 3)
+    return "High rejected" as const;
+  return null;
 }
 
 export type SignalMatch = {
+  strong: boolean;
+  adx: number | null;
   symbol: string;
   side: "Bullish" | "Bearish";
   priceChange: number;
-  oiChange: number;
+  oiChange: number | null;
+  distance: number | null;
+  rangeEvent: Analysis["rangeEvent"];
   volumeRatio: number;
   rsi: number;
 };
+
+// A chart reading describes the last closed bar. The signal scanner remains
+// stricter because it also requires momentum, volume and futures confirmation.
+export function chartTrend(candles: Candle[], minutes: number, now: number) {
+  const reading = spotConditions(candles, minutes, now);
+  if (
+    !reading.priceTrend ||
+    !reading.rangeStatus ||
+    reading.closedAt === null ||
+    reading.rangeHigh === null ||
+    reading.rangeLow === null
+  )
+    return null;
+  return {
+    direction: reading.priceTrend,
+    rangeEvent: reading.rangeEvent,
+    distance: reading.distance,
+    breakout: reading.rangeStatus,
+    volume: reading.volumeRatio,
+    closedAt: reading.closedAt,
+    low: reading.rangeLow,
+    high: reading.rangeHigh,
+    adx: reading.adx,
+    rsi: reading.rsi,
+  };
+}
+
+export function againstTrend(
+  direction: "Bullish" | "Bearish" | "Sideways" | undefined,
+  side: "Long" | "Short",
+) {
+  return (direction === "Bullish" && side === "Short") || (direction === "Bearish" && side === "Long");
+}
+
+// Keep price-only observations in their own list. Missing contract data
+// must never upgrade them to open-interest-confirmed momentum.
+export function scanRow(symbol: string, spot: SpotCondition, change: number | null, end: number) {
+  if (
+    spot.closedAt !== end ||
+    spot.priceChange === null ||
+    spot.rsi === null ||
+    spot.volumeRatio === null
+  )
+    return null;
+  const oiChange = change !== null && Number.isFinite(change) ? change : null;
+  const analysis = confirmInterest(spot, oiChange);
+  const base = {
+    symbol,
+    priceChange: spot.priceChange,
+    volumeRatio: spot.volumeRatio,
+    adx: spot.adx,
+    rsi: spot.rsi,
+    distance: spot.distance,
+    oiChange,
+  };
+  const matches: SignalMatch[] = [];
+  if (analysis.state === "Long bias" || analysis.state === "Short bias") {
+    matches.push({
+      ...base,
+      side: analysis.state === "Long bias" ? "Bullish" : "Bearish",
+      strong: analysis.strong,
+      rangeEvent: null,
+    });
+  }
+  if (spot.rangeEvent)
+    matches.push({
+      ...base,
+      side: spot.rangeEvent === "Low reclaimed" ? "Bullish" : "Bearish",
+      strong: false,
+      rangeEvent: spot.rangeEvent,
+    });
+  return matches;
+}
+
+export type ScanFilter = "Momentum" | "Breakouts" | "Failed breaks";
+export type ScanSort = "Relative volume" | "OI change" | "Trend strength" | "EMA distance";
+export function scanResults(
+  matches: SignalMatch[],
+  filter: ScanFilter,
+  sort: ScanSort,
+  watch?: ReadonlySet<string>,
+) {
+  const selected = matches.filter(
+    (r) =>
+      (!watch || watch.has(r.symbol)) &&
+      (filter === "Failed breaks"
+        ? !!r.rangeEvent
+        : !r.rangeEvent && (filter === "Momentum" || r.strong)),
+  );
+  const value = (row: SignalMatch) =>
+    sort === "EMA distance"
+      ? row.distance == null
+        ? null
+        : -row.distance
+      : sort === "Trend strength"
+        ? row.adx
+        : sort === "OI change"
+          ? row.oiChange
+          : row.volumeRatio;
+  return selected.sort((a, b) => {
+    const x = value(a),
+      y = value(b);
+    if (x == null && y != null) return 1;
+    if (x != null && y == null) return -1;
+    return (y ?? 0) - (x ?? 0) || b.volumeRatio - a.volumeRatio || a.symbol.localeCompare(b.symbol);
+  });
+}
+
+// A directional summary needs confirmation from a second closed timeframe.
+export function timeframeSummary(rows: (Analysis | null)[], selected: number) {
+  const current = rows[selected];
+  const up = rows.filter((row) => row?.state === "Long bias").length;
+  const down = rows.filter((row) => row?.state === "Short bias").length;
+  const covered = rows.filter(
+    (row) => row?.closedAt && row.checks.find((c) => c.name === "Open interest")?.passed != null,
+  ).length;
+  const result = (title: string, detail: string, side: "up" | "down" | "wait" = "wait") => ({
+    title,
+    detail,
+    side,
+    covered,
+  });
+  if (!current?.closedAt)
+    return result("Waiting for data", current?.reason ?? "Checking closed candles and open interest.");
+  if (up && down)
+    return result("Conflicting signals", "Long and short conditions appear on different timeframes.");
+  if (current.state === "Wait") return result("Wait", current.reason);
+  const bullish = current.state === "Long bias";
+  const count = bullish ? up : down;
+  if (rows.some((row) => row?.priceTrend === (bullish ? "Bearish" : "Bullish")))
+    return result("Mixed trends", "Another timeframe has an opposing price trend.");
+  if (count < 2)
+    return result("Single timeframe", "Only the selected timeframe meets all four momentum checks.");
+  return result(
+    bullish ? "Bullish alignment" : "Bearish alignment",
+    count + " of " + rows.length + " timeframes meet all four momentum checks.",
+    bullish ? "up" : "down",
+  );
+}

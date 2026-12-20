@@ -1,0 +1,163 @@
+.tickets {
+  display: flex;
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  gap: 6px;
+  padding: 8px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.tickets button {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--body);
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.tickets button:hover {
+  background: var(--soft);
+}
+.tickets button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--blue);
+  border-color: var(--blue);
+}
+.tickets span {
+  color: var(--body);
+  font-size: 11.5px;
+}
+.precise,
+.precise label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+.precise {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--body);
+}
+.precise input,
+.precise button {
+  padding: 0 8px;
+  border-radius: 5px;
+  min-height: 32px;
+}
+.precise input {
+  width: 132px;
+  border: 1px solid var(--outline);
+  background: var(--field);
+  color: var(--ink);
+}
+.precise button[type="submit"] {
+  background: var(--action);
+  color: white;
+}
+.precise button[type="button"] {
+  color: var(--blue);
+}
+.precise span {
+  color: var(--muted);
+}
+.surface {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 3;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+}
+.surface[data-picking="true"],
+.surface[data-dragging="true"] {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.surface [data-field="takeProfit"] {
+  --tone: var(--green);
+  --bg: var(--gain-soft, #e5f8f1);
+}
+.surface [data-field="stopLoss"] {
+  --tone: var(--red);
+  --bg: var(--loss-soft, #fff1f3);
+}
+.handle {
+  position: absolute;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  cursor: ns-resize;
+  touch-action: none;
+  background: var(--bg);
+  border: 1px solid var(--tone);
+  color: var(--tone);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 26px;
+  min-width: 49px;
+  border-radius: 5px;
+}
+.handle::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-block: 2px solid;
+  margin-right: 5px;
+}
+.handle:focus-visible {
+  outline: 2px solid var(--blue);
+}
+.guide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  border-top: 2px dashed var(--tone);
+}
+.guide span {
+  position: absolute;
+  left: 4px;
+  top: 9px;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 8px;
+  border: 1px solid var(--tone);
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+  max-width: calc(100% - 8px);
+  overflow-wrap: anywhere;
+}
+.guide[data-above="true"] span {
+  bottom: 10px;
+  top: auto;
+}
+@media (max-width: 560px) {
+  .precise input {
+    font-size: 16px;
+    width: 122px;
+  }
+  .precise input::placeholder {
+    font-size: 12px;
+  }
+  .precise button {
+    padding-inline: 6px;
+    min-height: 36px;
+  }
+  .precise {
+    gap: 5px;
+  }
+  .handle {
+    line-height: 30px;
+  }
+}
+
+:global(.chart-panel.expanded) .precise {
+  padding-inline: 12px;
+}

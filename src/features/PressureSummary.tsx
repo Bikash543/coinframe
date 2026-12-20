@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { TRACKED, type Trade } from "@/lib/market";
-import { short } from "@/lib/format";
+import { clock, short } from "@/lib/format";
 import { type PressureRow } from "./pressure";
-import { averageFlow, whaleAverage } from "./sentiment";
+import { averageFlow, summarizeWhales } from "./sentiment";
 import { Direction, SplitBar } from "./SentimentPanel";
 import styles from "./pressure.module.css";
 
@@ -27,63 +27,67 @@ function OverallFlow({
   const ready = share !== null && bias !== "Insufficient data";
   const buy = ready ? Math.round(share * 10) / 10 : null;
   return (
-    <section className="whale-bias" aria-label={title}>
-      <div className="bias-line">
-        <h3>{title}</h3>
+    <section className={styles.summary} aria-label={title}>
+      <div className={styles.top}>
+        <h2>{title}</h2>
         <Direction value={bias} />
-        <small>
+        <span>
           {period} · {markets} of {core.size} markets
-        </small>
+        </span>
       </div>
-      <SplitBar buy={buy ?? 0} sell={buy === null ? 0 : 100 - buy} total={100} />
-      <div className="bias-caption">
-        <span className="positive">Avg. buy {buy === null ? "—" : buy.toFixed(1) + "%"}</span>
-        <span className="negative">Avg. sell {buy === null ? "—" : (100 - buy).toFixed(1) + "%"}</span>
+      <div className={styles.balances}>
+        <div>
+          <div className={styles.shares}>
+            <span>
+              Avg. buy share<b className="positive">{buy === null ? "—" : buy.toFixed(1) + "%"}</b>
+            </span>
+            <span>
+              Avg. sell share
+              <b className="negative">{buy === null ? "—" : (100 - buy).toFixed(1) + "%"}</b>
+            </span>
+          </div>
+          <SplitBar buy={buy ?? 0} sell={buy === null ? 0 : 100 - buy} total={100} />
+        </div>
+        <div className={styles.metrics}>{children}</div>
       </div>
-      <div className={styles.metrics}>{children}</div>
       <p>
-        {!ready && "Waiting for at least " + minimum + ". "}
-        We average each coin’s buy share by value. At least {threshold}% buying is bullish and at least{" "}
-        {threshold}% selling is bearish. Other splits are neutral.
+        {!ready && "Needs " + minimum + ". "}
+        Each qualifying market counts equally. The split is bullish at {threshold}% buys by value,
+        bearish at {threshold}% sells, and neutral in between.
       </p>
     </section>
   );
 }
 
-export function WhaleBias({
-  trades,
-  minimum,
-  now,
-  paused,
-}: {
-  trades: Trade[];
-  minimum: number;
-  now: number;
-  paused: boolean;
-}) {
-  const flow = whaleAverage(trades, core, minimum, now);
+export function WhaleBias({ trades, now, paused }: { trades: Trade[]; now: number; paused: boolean }) {
+  const flow = summarizeWhales(trades, now);
+  const latest = trades[0]?.time;
   return (
     <OverallFlow
-      title="Overall whale sentiment"
+      title="Whale sentiment"
       data={flow}
-      period={(paused ? "Paused · " : "") + "Last 15 min"}
+      period={
+        (paused ? "Paused at " + clock(now) + " UTC · " : "") +
+        "15 min sample" +
+        (latest ? " · Last fill " + clock(latest) + " UTC" : "")
+      }
       threshold={60}
-      minimum="5 trades across 3 markets"
+      minimum="5 trades across 3 markets, including one in the last 90 seconds"
     >
       <div>
         Large trades<b>{flow.count.toLocaleString("en-US")}</b>
       </div>
       <div>
-        Total buys<b className="positive">{short(flow.buys)} USDT</b>
+        Buys · USDT<b className="positive">{flow.count ? short(flow.buys) : "—"}</b>
       </div>
       <div>
-        Total sells<b className="negative">{short(flow.sells)} USDT</b>
+        Sells · USDT<b className="negative">{flow.count ? short(flow.sells) : "—"}</b>
       </div>
     </OverallFlow>
   );
 }
 
-export function PressureSummary({ rows }: { rows: PressureRow[] }) {
+export function PressureSummary({ rows, pausedAt }: { rows: PressureRow[]; pausedAt?: number }) {
   const flow = averageFlow(
     rows.map((row) => row.buy),
     55,
@@ -98,9 +102,9 @@ export function PressureSummary({ rows }: { rows: PressureRow[] }) {
   const selling = rows.filter((row) => row.signal === "Selling").length;
   return (
     <OverallFlow
-      title="Overall trading pressure"
+      title="Trading pressure"
       data={flow}
-      period="Last 20 trades per coin"
+      period={(pausedAt ? "Paused at " + clock(pausedAt) + " UTC · " : "") + "Last 20 trades per coin"}
       threshold={55}
     >
       <div>
@@ -117,13 +121,13 @@ export function PressureSummary({ rows }: { rows: PressureRow[] }) {
       <div>
         Unusual buying
         <b className="positive">
-          {buying} {buying === 1 ? "coin" : "coins"}
+          {rows.length ? buying + " " + (buying === 1 ? "coin" : "coins") : "—"}
         </b>
       </div>
       <div>
         Unusual selling
         <b className="negative">
-          {selling} {selling === 1 ? "coin" : "coins"}
+          {rows.length ? selling + " " + (selling === 1 ? "coin" : "coins") : "—"}
         </b>
       </div>
     </OverallFlow>

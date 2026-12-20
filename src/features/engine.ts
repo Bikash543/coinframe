@@ -1,24 +1,52 @@
 import type { Candle } from "@/lib/market";
 
 export const startingCash = 10_000;
+export const maxStartingBalance = 10_000_000;
 export const leverages = Array.from({ length: 20 }, (_, i) => i + 1);
 export type Side = "Long" | "Short";
 export type Exits = { takeProfit?: number; stopLoss?: number };
-type Terms = Exits & { side: Side; margin: number; leverage: number };
+// Per-side simulated fee in percentage points (0.1 means 0.1% of notional).
+export const maxPaperFee = 1;
+export const defaultPaperFees = { maker: 0.02, taker: 0.05 };
+type Terms = Exits & {
+  side: Side;
+  margin: number;
+  leverage: number;
+  feePct?: number;
+  exitFeePct?: number;
+  entryLiquidity?: "Maker" | "Taker";
+  fundingEnabled?: boolean;
+};
 export type Order = Terms & { limit?: number };
 type Ticket = Terms & { id: string; symbol: string; asOf?: number };
 export type Pending = Ticket & { placed: number; limit: number };
-export type Position = Ticket & { entry: number; opened: number };
+export type Position = Ticket & {
+  entry: number;
+  opened: number;
+  entryFee?: number;
+  fundingPaid?: number; // Cumulative USDT. Credits are negative.
+  fundingThrough?: number;
+  fundingIncomplete?: boolean;
+  // Recorded only at fill. Missing on legacy trades, including those with edited exits.
+  entryPlan?: Exits & { risk?: number; reward?: number };
+};
 const reasons = ["Manual", "Stop loss", "Take profit", "Liquidation"] as const;
 type Reason = (typeof reasons)[number];
 export type Closed = Position & {
   exit: number;
-  profit: number;
+  exitFee?: number;
+  profit: number; // Settled P&L, net of fees and recorded funding.
   closed: number;
   liquidated: boolean;
   reason?: Reason;
 };
-export type Account = { balance: number; positions: Position[]; pending: Pending[]; history: Closed[] };
+export type Account = {
+  startingBalance?: number;
+  balance: number;
+  positions: Position[];
+  pending: Pending[];
+  history: Closed[];
+};
 export const blank: Account = { balance: startingCash, positions: [], pending: [], history: [] };
 export type Quote = { symbol: string; price: number | null; asOf: number };
 
@@ -32,7 +60,8 @@ export function usable(q: Quote, now: number): q is Quote & { price: number } {
   );
 }
 
-// Settled cash only changes at close. Both resting orders and open positions reserve margin.
+// Isolated margin covers losses and fees. The whole amount is unavailable while
+// reserved. Settle the net result once at close, never debit the opening fee twice.
 function reserved(a: Account) {
   const sum = (cents: number, t: Ticket) => cents + Math.round(t.margin * 100);
   return (a.positions.reduce(sum, 0) + a.pending.reduce(sum, 0)) / 100;
@@ -42,11 +71,46 @@ export function available(a: Account): number {
   return Math.max(0, a.balance - reserved(a));
 }
 
+export function validStartingBalance(value: number) {
+  return (
+    Number.isFinite(value) &&
+    value >= 1 &&
+    value <= maxStartingBalance &&
+    Number(value.toFixed(2)) === value
+  );
+}
+
+// Never sum the retained 100 closes to reconstruct lifetime results.
+export function realizedProfit(a: Account) {
+  return a.balance - (a.startingBalance ?? startingCash);
+}
+
+export function minimumStartingBalance(a: Account) {
+  // Round up to whole cents, tolerating only the existing margin epsilon.
+  return Math.max(1, Math.ceil((reserved(a) - realizedProfit(a) - 1e-8) * 100) / 100);
+}
+
+export function adjustFunds(a: Account, value: number): Account | null {
+  if (!validStartingBalance(value) || value < minimumStartingBalance(a)) return null;
+  if (value === (a.startingBalance ?? startingCash)) return a;
+  const balance = value + realizedProfit(a);
+  if (!Number.isFinite(balance) || balance < reserved(a) - 1e-8) return null;
+  const next: Account = { ...a, startingBalance: value, balance: Math.max(0, balance) };
+  if (value === startingCash) delete next.startingBalance;
+  return next;
+}
+
 function termsError(t: Terms): string | null {
   if (t.side !== "Long" && t.side !== "Short") return "Choose Buy or Sell.";
   if (!positive(t.margin) || t.margin < 1 || Number(t.margin.toFixed(2)) !== t.margin)
     return "Enter at least 1 USDT with up to two decimal places.";
   if (!leverages.includes(t.leverage)) return "Choose whole-number leverage from 1× to 20×.";
+  if (
+    [t.feePct, t.exitFeePct].some(
+      (v) => v !== undefined && (!Number.isFinite(v) || v < 0 || v > maxPaperFee),
+    )
+  )
+    return "Enter a fee from 0 to " + maxPaperFee + "% per side.";
   return null;
 }
 
@@ -54,8 +118,18 @@ function direction(side: Side) {
   return side === "Long" ? 1 : -1;
 }
 
-function liquidation(t: Terms, entry: number) {
-  return entry - direction(t.side) * (entry / t.leverage);
+export function openingFee(t: Pick<Terms, "margin" | "leverage" | "feePct">) {
+  return t.margin * t.leverage * ((t.feePct ?? 0) / 100);
+}
+
+export function liquidation(t: Terms & Pick<Position, "entryFee" | "fundingPaid">, entry: number) {
+  const d = direction(t.side);
+  const costs = (t.entryFee ?? openingFee(t)) + (t.fundingPaid ?? 0);
+  const exitRate = (t.exitFeePct ?? t.feePct ?? 0) / 100;
+  if (!costs && !exitRate) return entry - d * (entry / t.leverage);
+  // Solve net P&L = -margin. Only the exit fee varies with the exit price.
+  const remaining = (t.margin - costs) / (t.margin * t.leverage);
+  return Math.max(0, entry * ((d - remaining) / (d - exitRate)));
 }
 
 function levelsError(
@@ -95,8 +169,14 @@ function validTicket(t: Ticket) {
     typeof t.symbol === "string" &&
     !!t.symbol &&
     (t.asOf === undefined || positive(t.asOf)) &&
+    (t.entryLiquidity === undefined || t.entryLiquidity === "Maker" || t.entryLiquidity === "Taker") &&
+    (t.fundingEnabled === undefined || typeof t.fundingEnabled === "boolean") &&
     !termsError(t)
   );
+}
+
+function validFee(value?: number) {
+  return value === undefined || (Number.isFinite(value) && value >= 0);
 }
 
 function validPosition(p: Position) {
@@ -105,9 +185,24 @@ function validPosition(p: Position) {
     validTicket(p) &&
     positive(p.entry) &&
     positive(p.opened) &&
+    validFee(p.entryFee) &&
+    (p.fundingPaid === undefined || Number.isFinite(p.fundingPaid)) &&
+    (p.fundingThrough === undefined || positive(p.fundingThrough)) &&
+    (p.fundingIncomplete === undefined || typeof p.fundingIncomplete === "boolean") &&
+    (p.entryPlan === undefined ||
+      (p.entryPlan &&
+        typeof p.entryPlan === "object" &&
+        !Array.isArray(p.entryPlan) &&
+        [p.entryPlan.stopLoss, p.entryPlan.takeProfit, p.entryPlan.risk, p.entryPlan.reward].every(
+          (v) => v === undefined || positive(v),
+        ))) &&
     (p.takeProfit === undefined || (positive(p.takeProfit) && d * (p.takeProfit - p.entry) > 0)) &&
     (p.stopLoss === undefined ||
-      (positive(p.stopLoss) && d * (p.stopLoss - liquidation(p, p.entry)) > 0)) &&
+      // Funding may move liquidation through a previously valid stop.
+      (positive(p.stopLoss) &&
+        (p.fundingThrough !== undefined ||
+          !!p.fundingPaid ||
+          d * (p.stopLoss - liquidation(p, p.entry)) > 0))) &&
     (p.stopLoss === undefined || p.takeProfit === undefined || d * (p.takeProfit - p.stopLoss) > 0)
   );
 }
@@ -131,6 +226,7 @@ export function parseAccount(raw: string | null): Account | null {
           }
         : data;
     if (
+      (a.startingBalance !== undefined && !validStartingBalance(a.startingBalance)) ||
       !Number.isFinite(a.balance) ||
       a.balance < 0 ||
       !Array.isArray(a.positions) ||
@@ -144,6 +240,7 @@ export function parseAccount(raw: string | null): Account | null {
         (t) =>
           validPosition(t) &&
           positive(t.exit) &&
+          validFee(t.exitFee) &&
           positive(t.closed) &&
           Number.isFinite(t.profit) &&
           typeof t.liquidated === "boolean" &&
@@ -164,6 +261,22 @@ function crosses(side: Side, price: number, limit: number) {
   return side === "Long" ? price <= limit : price >= limit;
 }
 
+// The simulator fills an order in one pass. A crossing limit takes liquidity
+// immediately. Only a resting limit earns maker pricing. All exits are market fills.
+export function paperFees(
+  side: Side,
+  limit: number | undefined,
+  market: number,
+  rates = defaultPaperFees,
+) {
+  const rests = limit !== undefined && !crosses(side, market, limit);
+  return {
+    feePct: rests ? rates.maker : rates.taker,
+    exitFeePct: rates.taker,
+    entryLiquidity: rests ? ("Maker" as const) : ("Taker" as const),
+  };
+}
+
 export function expectedEntry({ side, limit }: Order, market: number): number {
   return limit !== undefined && !crosses(side, market, limit) ? limit : market;
 }
@@ -179,19 +292,50 @@ export function orderError(a: Account, q: Quote, now: number, order: Order): str
   return levelsError(order, entry, entry, order);
 }
 
-function terms(t: Terms, { takeProfit, stopLoss }: Exits = t): Terms {
-  const { side, leverage, margin } = t;
+function terms(t: Terms): Terms {
+  const { side, leverage, margin, takeProfit, stopLoss } = t;
   return {
     side,
     leverage,
     margin,
+    ...(t.feePct !== undefined && { feePct: t.feePct }),
+    ...(t.exitFeePct !== undefined && { exitFeePct: t.exitFeePct }),
+    ...(t.entryLiquidity && { entryLiquidity: t.entryLiquidity }),
+    ...(t.fundingEnabled !== undefined && { fundingEnabled: t.fundingEnabled }),
     ...(takeProfit !== undefined && { takeProfit }),
     ...(stopLoss !== undefined && { stopLoss }),
   };
 }
 
 function fill(ticket: Ticket, q: Quote & { price: number }, now: number): Position {
-  return { ...terms(ticket), id: ticket.id, symbol: q.symbol, asOf: q.asOf, entry: q.price, opened: now };
+  const position: Position = {
+    ...terms(ticket),
+    id: ticket.id,
+    symbol: q.symbol,
+    asOf: q.asOf,
+    entry: q.price,
+    opened: now,
+    feePct: ticket.feePct ?? 0,
+    exitFeePct: ticket.exitFeePct ?? ticket.feePct ?? 0,
+    entryFee: openingFee(ticket),
+    ...(ticket.fundingEnabled && { fundingPaid: 0 }),
+  };
+  const plan: NonNullable<Position["entryPlan"]> = {};
+  const { stopLoss, takeProfit } = ticket;
+  if (stopLoss !== undefined) {
+    plan.stopLoss = stopLoss;
+    // A limit can fill through its stop. There is no valid initial risk in that case.
+    if (direction(ticket.side) * (q.price - stopLoss) > 0) {
+      const risk = -exitResult(position, stopLoss).profit;
+      if (positive(risk)) plan.risk = risk;
+    }
+  }
+  if (takeProfit !== undefined) {
+    plan.takeProfit = takeProfit;
+    const reward = exitResult(position, takeProfit).profit;
+    if (positive(reward)) plan.reward = reward;
+  }
+  return { ...position, entryPlan: plan };
 }
 
 export function placeOrder(a: Account, q: Quote, now: number, order: Order): Account {
@@ -241,14 +385,32 @@ function matches(t: Ticket, q: Quote) {
   return t.symbol === q.symbol && q.asOf >= (t.asOf ?? 0);
 }
 
-type ExitBasis = Pick<Position, "side" | "margin" | "leverage" | "entry">;
+export type ExitBasis = Pick<
+  Position,
+  "side" | "margin" | "leverage" | "entry" | "feePct" | "exitFeePct" | "entryFee" | "fundingPaid"
+>;
+
+// Solve net P&L = 0 at the exit price. Recorded funding can move the
+// break-even point in either direction, including below entry for a long.
+export function breakEven(p: ExitBasis): number | null {
+  const d = direction(p.side);
+  const costs = (p.entryFee ?? openingFee(p)) + (p.fundingPaid ?? 0);
+  const exitRate = (p.exitFeePct ?? p.feePct ?? 0) / 100;
+  const level = p.entry * ((d + costs / (p.margin * p.leverage)) / (d - exitRate));
+  return positive(level) ? level : null;
+}
 
 function exitResult(p: ExitBasis, price: number) {
   const limit = liquidation(p, p.entry);
   const liquidated = direction(p.side) * (price - limit) <= 0;
-  const move = p.side === "Long" ? price - p.entry : p.entry - price;
-  const profit = liquidated ? -p.margin : Math.max(-p.margin, p.margin * p.leverage * (move / p.entry));
-  return { profit, liquidated, exit: liquidated ? limit : price };
+  const exit = liquidated && limit > 0 ? limit : price;
+  const move = p.side === "Long" ? exit - p.entry : p.entry - exit;
+  const gross = p.margin * p.leverage * (move / p.entry);
+  const entryFee = p.entryFee ?? openingFee(p);
+  const exitFee = p.margin * p.leverage * (exit / p.entry) * ((p.exitFeePct ?? p.feePct ?? 0) / 100);
+  const net = gross - entryFee - exitFee - (p.fundingPaid ?? 0);
+  const profit = liquidated ? -p.margin : Math.max(-p.margin, net);
+  return { profit, liquidated, exit, exitFee };
 }
 
 export function estimateExit(order: ExitBasis, price: number) {
@@ -282,14 +444,12 @@ export function updateExits(a: Account, id: string, q: Quote, now: number, exits
   const p = a.positions.find((t) => t.id === id);
   if (!p || exitError(p, q, now, exits)) return a;
   if (p.takeProfit === exits.takeProfit && p.stopLoss === exits.stopLoss) return a;
-  const updated = {
-    ...terms(p, exits),
-    id,
-    symbol: p.symbol,
-    asOf: q.asOf,
-    entry: p.entry,
-    opened: p.opened,
-  };
+  // Keep fill costs, funding cursor and initial risk even when exits are cleared.
+  const updated = { ...p, asOf: q.asOf };
+  for (const key of ["stopLoss", "takeProfit"] as const) {
+    if (exits[key] === undefined) delete updated[key];
+    else updated[key] = exits[key];
+  }
   return { ...a, positions: a.positions.map((t) => (t.id === id ? updated : t)) };
 }
 

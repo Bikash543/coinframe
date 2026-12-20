@@ -50,3 +50,17 @@ test("questions, negations, mixed headlines and company names stay in All news",
     assert.equal(headlineTone(title).tone, "Neutral", title);
   }
 });
+
+test("a forecast or a change in activity alone is not a reported price move", () => {
+  for (const title of [
+    "Analyst predicts Bitcoin rally",
+    "Ether will surge",
+    "Bitcoin open interest jumps",
+    "BTC trading volume falls",
+    "Short liquidations surge",
+    "Ethereum funding rates plunge",
+  ]) {
+    assert.equal(headlineTone(title).tone, "Neutral", title);
+  }
+  assert.equal(headlineTone("Bitcoin rallies as short liquidations surge").tone, "Bullish");
+});

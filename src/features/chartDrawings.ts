@@ -10,6 +10,7 @@ import type { Candle } from "@/lib/market";
 
 type Anchor = { time: number; price: number };
 export type Drawing =
+  | PositionDrawing
   | { type: "horizontal"; price: number }
   | { type: "trend" | "rectangle" | "fibonacci" | "measure"; from: Anchor; to: Anchor };
 export type DrawingTool = "cursor" | Drawing["type"];
@@ -17,10 +18,32 @@ export type DrawingProps = {
   drawingTool: DrawingTool;
   drawings: Drawing[];
   onDraw: (drawing: Drawing) => void;
-  previewPrice?: (level: number) => { profit: number; text: string } | null;
 };
 
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
+export type PositionDrawing = { type: "long" | "short"; from: Anchor; to: Anchor; stop: number };
+
+export function rewardRisk(drawing: PositionDrawing) {
+  const sign = drawing.type === "long" ? 1 : -1;
+  const risk = sign * (drawing.from.price - drawing.stop);
+  const reward = sign * (drawing.to.price - drawing.from.price);
+  if (
+    !positive(risk) ||
+    !positive(reward) ||
+    !positive(drawing.stop) ||
+    !positive(drawing.to.price) ||
+    !positive(drawing.from.price) ||
+    !positive(reward / risk)
+  )
+    return null;
+  return {
+    risk,
+    reward,
+    ratio: reward / risk,
+    lossPct: (risk / drawing.from.price) * 100,
+    gainPct: (reward / drawing.from.price) * 100,
+  };
+}
 function isAnchor(value: unknown): value is Anchor {
   return (
     !!value &&
@@ -33,6 +56,16 @@ function isAnchor(value: unknown): value is Anchor {
 }
 export function isDrawing(value: unknown): value is Drawing {
   if (!value || typeof value !== "object" || !("type" in value)) return false;
+  if (value.type === "long" || value.type === "short")
+    return (
+      "from" in value &&
+      isAnchor(value.from) &&
+      "to" in value &&
+      isAnchor(value.to) &&
+      "stop" in value &&
+      positive(value.stop) &&
+      !!rewardRisk({ type: value.type, from: value.from, to: value.to, stop: value.stop })
+    );
   if (value.type === "horizontal") return "price" in value && positive(value.price);
   return (
     (value.type === "trend" ||
@@ -77,6 +110,7 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
   let props: DrawingProps | undefined;
   let dark = false;
   let start: Anchor | undefined;
+  let stopAt: Anchor | undefined;
   let preview: Anchor | undefined;
   let pressed: PointerEvent | undefined;
   let redraw: () => void = () => {};
@@ -141,7 +175,58 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
           ctx.fillStyle = color;
           ctx.fillText(text, tx + 5, ty);
         }
+        function plan(drawing: PositionDrawing) {
+          const result = rewardRisk(drawing);
+          if (!result) return;
+          const startX = x(drawing.from.time),
+            endX = x(drawing.to.time);
+          const entry = series.priceToCoordinate(drawing.from.price);
+          const goal = series.priceToCoordinate(drawing.to.price);
+          const stop = series.priceToCoordinate(drawing.stop);
+          if (entry === null || stop === null || goal === null) return;
+          const left = Math.min(startX, endX);
+          const right = Math.max(left + 85, startX, endX);
+          if (left >= width || right < 0 || Math.min(goal, stop) > height || Math.max(goal, stop) < 0)
+            return;
+          const origin = Math.max(left, 0) + 5;
+          function region(level: number, color: string, entryY: number) {
+            ctx.fillStyle = color + (dark ? "40" : "2b");
+            ctx.fillRect(left, entryY, right - left, level - entryY);
+            ctx.strokeStyle = color;
+            segment(left, level, right, level);
+          }
+          ctx.lineWidth = 1.4;
+          region(goal, green, entry);
+          region(stop, red, entry);
+          ctx.strokeStyle = blue;
+          segment(left, entry, right, entry);
+          const d = drawing.type === "long" ? 1 : -1;
+          const tpText =
+            "TP " + format.format(drawing.to.price) + "  +" + result.gainPct.toFixed(2) + "%";
+          const slText = "SL " + format.format(drawing.stop) + "  −" + result.lossPct.toFixed(2) + "%";
+          const entryText =
+            (d === 1 ? "Long" : "Short") +
+            " " +
+            format.format(drawing.from.price) +
+            "  ·  R:R 1:" +
+            result.ratio.toFixed(2);
+          const center = Math.max(28, Math.min(height - 28, entry));
+          tag(entryText, origin, center, blue);
+          tag(
+            tpText,
+            origin,
+            Math.max(9, Math.min(height - 9, center - d * Math.max(19, Math.abs(goal - center)))),
+            green,
+          );
+          tag(
+            slText,
+            origin,
+            Math.max(9, Math.min(height - 9, center + d * Math.max(19, Math.abs(stop - center)))),
+            red,
+          );
+        }
         function paint(drawing: Drawing) {
+          if ("stop" in drawing) return plan(drawing);
           ctx.lineWidth = 1.7;
           ctx.strokeStyle = blue;
           if (drawing.type === "horizontal") {
@@ -194,20 +279,56 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
 
         for (const item of drawings) paint(item);
         if (drawingTool === "cursor") return;
+        if (drawingTool === "long" || drawingTool === "short") {
+          const sign = drawingTool === "long" ? 1 : -1;
+          const point = start ?? preview;
+          if (!point) return;
+          const px = x(point.time);
+          const y = series.priceToCoordinate(point.price);
+          if (y === null) return;
+          if (start && stopAt && preview && sign * (preview.price - start.price) > 0) {
+            ctx.setLineDash([4, 3]);
+            plan({ type: drawingTool, from: start, to: preview, stop: stopAt.price });
+            return;
+          }
+          ctx.strokeStyle = blue;
+          dot(px, y);
+          ctx.setLineDash([5, 3]);
+          segment(px, y, width, y);
+          tag("Entry " + format.format(point.price), px + 6, y, blue);
+          if (stopAt) {
+            const sy = series.priceToCoordinate(stopAt.price);
+            if (sy !== null) {
+              ctx.fillStyle = red + "28";
+              ctx.fillRect(px, y, Math.max(85, x(stopAt.time) - px), sy - y);
+              ctx.strokeStyle = red;
+              segment(px, sy, width, sy);
+              tag("SL " + format.format(stopAt.price), px + 6, sy, red);
+            }
+          }
+          if (start) {
+            const next = stopAt
+              ? "Target " + (sign === 1 ? "above" : "below") + " entry"
+              : "Stop " + (sign === 1 ? "below" : "above") + " entry";
+            const py = preview ? series.priceToCoordinate(preview.price) : null;
+            const validStop = preview && !stopAt && sign * (start.price - preview.price) > 0;
+            if (validStop && py !== null) {
+              ctx.strokeStyle = red;
+              segment(px, py, width, py);
+            }
+            const yLabel = py !== null && Math.abs(py - y) > 18 ? py : y > height / 2 ? y - 23 : y + 23;
+            tag(
+              validStop && preview ? "SL " + format.format(preview.price) : next,
+              px + 6,
+              yLabel,
+              validStop ? red : blue,
+            );
+          }
+          return;
+        }
         if (preview && drawingTool === "horizontal") {
           ctx.setLineDash([5, 4]);
           paint({ type: "horizontal", price: preview.price });
-          if (props?.previewPrice) {
-            const level = series.priceToCoordinate(preview.price);
-            const estimate = props.previewPrice(preview.price);
-            if (level !== null)
-              tag(
-                estimate ? "Est. " + estimate.text : "Check the level and order settings",
-                5,
-                level + (level < 34 ? 20 : -20),
-                estimate ? (estimate.profit >= 0 ? green : red) : blue,
-              );
-          }
         } else if (preview && start && drawingTool !== "horizontal") {
           ctx.setLineDash([5, 4]);
           paint({ type: drawingTool, from: start, to: preview });
@@ -239,7 +360,7 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
       props && props.drawingTool !== "cursor" && event.isPrimary && event.button === 0 && anchor(event)
         ? event
         : undefined;
-    if (pressed && props?.previewPrice) {
+    if (pressed && event.pointerType === "touch") {
       preview = anchor(event);
       redraw();
     }
@@ -250,9 +371,7 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
       pressed = undefined;
     }
     preview =
-      event.isPrimary && (!event.buttons || (props.previewPrice && event.pointerType === "touch"))
-        ? anchor(event)
-        : undefined;
+      event.isPrimary && (!event.buttons || event.pointerType === "touch") ? anchor(event) : undefined;
     redraw();
   }
   function leave() {
@@ -274,6 +393,17 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
       props.onDraw({ type, price: end.price });
     } else if (!start) {
       start = end;
+    } else if (type === "long" || type === "short") {
+      const sign = type === "long" ? 1 : -1;
+      if (!stopAt) {
+        if (sign * (start.price - end.price) > 0) stopAt = end;
+      } else if (sign * (end.price - start.price) > 0) {
+        const drawing = { type, from: start, to: end, stop: stopAt.price } as const;
+        if (rewardRisk(drawing)) {
+          props.onDraw(drawing);
+          start = stopAt = undefined;
+        }
+      }
     } else if (start.time !== end.time || start.price !== end.price) {
       props.onDraw({ type, from: start, to: end });
       start = undefined;
@@ -291,7 +421,7 @@ export function createDrawings(chart: IChartApi, series: ISeriesApi<SeriesType>,
       const toolChanged = props?.drawingTool !== nextProps.drawingTool;
       const changed = toolChanged || props?.drawings !== nextProps.drawings;
       if (toolChanged || props?.drawings.length !== nextProps.drawings.length) {
-        start = preview = pressed = undefined;
+        start = stopAt = preview = pressed = undefined;
       }
       if (changed || dark !== nextDark) redraw();
       rows = next;

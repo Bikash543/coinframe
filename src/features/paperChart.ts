@@ -5,7 +5,12 @@ type Tone = "buy" | "sell" | "neutral";
 type Level = { price: number; title: string; tone: Tone };
 export type PaperChart = { fills: Fill[]; levels: Level[] };
 
-export function paperChart(account: Account, symbol: string, interval: number): PaperChart {
+export function paperChart(
+  account: Account,
+  symbol: string,
+  interval: number,
+  focusedId?: string,
+): PaperChart {
   const fills = new Map<string, Fill>();
   const levels = new Map<number, { names: Map<string, number>; tone: Tone }>();
 
@@ -34,8 +39,10 @@ export function paperChart(account: Account, symbol: string, interval: number): 
   for (const order of [...account.positions, ...account.pending]) {
     if (order.symbol !== symbol) continue;
     const buy = order.side === "Long";
+    if ("entry" in order) fill(order.opened, buy);
+    // Keep every fill marker, but never merge another ticket into a managed exit.
+    if (focusedId !== undefined && order.id !== focusedId) continue;
     if ("entry" in order) {
-      fill(order.opened, buy);
       level(order.entry, order.side, "neutral");
     } else {
       level(order.limit, buy ? "Buy limit" : "Sell limit", buy ? "buy" : "sell");

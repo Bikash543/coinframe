@@ -64,5 +64,36 @@ export function validateRequest(input: TestRequest, archive: Archive, premium: b
   if (stop <= 0 || stop >= 100 / leverage)
     throw Error("Choose a smaller positive stop distance or lower the leverage.");
   if (reward <= 0 || reward > 100) throw Error("Choose a reward multiple above 0 and at most 100.");
-  return { start, end, balance, leverage, risk, stop, reward, fee };
+  const { slippageBps = 0 } = input;
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100)
+    throw Error("Use 0 to 100 whole basis points of slippage per market fill.");
+  return { start, end, balance, leverage, risk, stop, reward, fee, slippageBps };
+}
+
+// Step through complete calendar months when possible. Custom windows move by
+// their inclusive day count. Never silently cut off a requested period.
+export function adjacentWindow(
+  current: Archive,
+  archive: Archive,
+  premium: boolean,
+  direction: -1 | 1,
+): Archive | null {
+  try {
+    const { start, end } = testWindow(current, archive, premium);
+    const from = new Date(start * 1000),
+      until = new Date(end * 1000);
+    const span = end - start;
+    let next: Archive;
+    if (from.getUTCDate() === 1 && until.getUTCDate() === 1) {
+      const months =
+        12 * (until.getUTCFullYear() - from.getUTCFullYear()) + until.getUTCMonth() - from.getUTCMonth();
+      const shift = (date: Date) =>
+        Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + direction * months, 1) / 1000;
+      next = { start: isoDay(shift(from)), end: isoDay(shift(until) - day) };
+    } else next = { start: isoDay(start + direction * span), end: isoDay(end + direction * span - day) };
+    testWindow(next, archive, premium);
+    return next;
+  } catch {
+    return null;
+  }
 }

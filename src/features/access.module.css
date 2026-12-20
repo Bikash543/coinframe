@@ -11,39 +11,40 @@
   display: grid;
   justify-items: center;
   align-content: center;
-  min-height: 345px;
-  padding: 36px 18px;
-  gap: 14px;
+  padding: clamp(52px, 8vh, 100px) 20px;
+  row-gap: 10px;
   text-align: center;
 }
 .prompt h2 {
-  font-size: clamp(18px, 2vw, 22px);
-  font-weight: 650;
-  letter-spacing: -0.03em;
+  max-width: 26ch;
+  font-size: clamp(20px, 2vw, 26px);
+  font-weight: 640;
+  letter-spacing: -0.035em;
+  line-height: 1.25;
+  text-wrap: balance;
 }
 .prompt p {
-  max-width: 390px;
-  color: var(--muted);
+  max-width: 46ch;
+  color: var(--body);
   margin: 0;
   font-size: 14px;
   line-height: 1.6;
+  text-wrap: balance;
 }
 .choices {
-  margin-top: 8px;
-  gap: 12px;
-}
-.choices button {
-  min-width: 100px;
+  margin-top: 14px;
+  gap: 10px;
+  flex-wrap: wrap;
   justify-content: center;
 }
+.choices button {
+  min-width: 108px;
+  min-height: 42px;
+  justify-content: center;
+  border-radius: 7px;
+}
 .lock {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
   color: var(--blue);
-  background: var(--accent-soft, #edf5ff);
-  border-radius: 15px;
   margin-bottom: 6px;
 }
 @media (max-width: 950px) {

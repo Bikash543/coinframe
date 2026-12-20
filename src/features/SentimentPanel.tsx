@@ -26,7 +26,7 @@ export function SplitBar({ buy, sell, total }: { buy: number; sell: number; tota
   );
 }
 
-function useReferences() {
+export function useReferences() {
   const [state, setState] = useState<Map<string, Reference>>();
   useEffect(() => {
     const controller = new AbortController();
@@ -60,8 +60,15 @@ function useReferences() {
 }
 
 const empty = new Map<string, Reference>();
-export const MarketBias = memo(function MarketBias({ tickers, now }: { tickers: Ticker[]; now: number }) {
-  const references = useReferences();
+export const MarketBias = memo(function MarketBias({
+  tickers,
+  now,
+  references,
+}: {
+  tickers: Ticker[];
+  now: number;
+  references: Map<string, Reference> | undefined;
+}) {
   return (
     <section className="panel breadth-panel" aria-label="Overall market bias">
       {([24, 4] as const).map((hours) => {
@@ -70,7 +77,7 @@ export const MarketBias = memo(function MarketBias({ tickers, now }: { tickers: 
         return (
           <div className="breadth-reading" key={hours}>
             <div className="bias-line">
-              <h3>{hours}h</h3>
+              <h3>{hours}h bias</h3>
               <Direction value={loading ? "Loading…" : bias} />
               <small>{loading ? "" : total + " markets"}</small>
             </div>

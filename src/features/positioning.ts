@@ -1,11 +1,20 @@
 import type { DerivativePoint } from "@/lib/derivatives";
 
 const minute = 60_000;
-export function liquidationWindow(points: DerivativePoint[], minutes: 15 | 60 | 240) {
-  const last = points.at(-1);
-  if (!last) return null;
+// Compare like-for-like minute closes. A missing reference cannot stand in for zero.
+export function interestChange(points: DerivativePoint[], latest: DerivativePoint | null) {
+  if (!latest || latest.oi === null || !Number.isFinite(latest.oi) || latest.oi < 0) return null;
+  const before = points.find((p) => p.time === latest.time - 60 * minute)?.oi;
+  if (!before || before <= 0 || !Number.isFinite(before)) return null;
+  const change = ((latest.oi - before) / before) * 100;
+  return Number.isFinite(change) ? change : null;
+}
+
+export function liquidationWindow(points: DerivativePoint[], minutes: 15 | 60 | 240, through?: number) {
+  const end = through ?? points.at(-1)?.time;
+  if (!points.length || !end || !Number.isFinite(end) || end % minute !== 0) return null;
   const span = minutes === 240 ? 5 : 1;
-  const start = last.time - minutes * minute;
+  const start = end - minutes * minute;
   const buckets = Array.from({ length: minutes / span }, (_, i) => ({
     time: start + (i + 1) * span * minute,
     longs: 0,
@@ -14,7 +23,7 @@ export function liquidationWindow(points: DerivativePoint[], minutes: 15 | 60 | 
   }));
   const seen = new Set<number>();
   for (const p of points) {
-    if (p.time <= start || p.time > last.time || p.time % minute !== 0 || seen.has(p.time)) continue;
+    if (p.time <= start || p.time > end || p.time % minute !== 0 || seen.has(p.time)) continue;
     if (
       p.longs === null ||
       p.shorts === null ||
@@ -34,7 +43,7 @@ export function liquidationWindow(points: DerivativePoint[], minutes: 15 | 60 | 
     shorts = total("shorts");
   return {
     start,
-    end: last.time,
+    end,
     minutes,
     span,
     buckets,

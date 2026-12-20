@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDrawings, indexAt, isDrawing, timeAt } from "../src/features/chartDrawings.ts";
+import {
+  rewardRisk,
+  createDrawings,
+  indexAt,
+  isDrawing,
+  timeAt,
+} from "../src/features/chartDrawings.ts";
 
 const bars = [1_800_000_000, 1_800_000_300, 1_800_000_900].map((time) => ({ time }));
 
@@ -96,6 +102,28 @@ test("paired taps, single horizontal marks and interrupted drafts respect the ma
   assert.equal(saved.length, 1);
   tap(24, 20);
   assert.deepEqual(saved[1], { type: "horizontal", price: 180 });
+  tool("long");
+  tap(5, 50);
+  tap(20, 30); // wrong side for the stop
+  tap(20, 70);
+  tap(40, 80); // wrong side for the target
+  assert.equal(saved.length, 2);
+  tap(80, 10);
+  assert.equal(saved[2].type, "long");
+  assert.equal(saved[2].stop, 130);
+  assert.equal(rewardRisk(saved[2]).ratio, 2);
+  tool("short");
+  tap(10, 40);
+  tap(30, 20);
+  tap(50, 70);
+  assert.equal(saved[3].type, "short");
+  assert.equal(rewardRisk(saved[3]).ratio, 1.5);
+  for (const d of saved.slice(2)) {
+    assert.ok(isDrawing(d));
+    assert.ok(!isDrawing({ ...d, stop: d.from.price }));
+    assert.ok(!isDrawing({ ...d, stop: d.to.price }));
+    assert.ok(!isDrawing({ ...d, type: d.type === "long" ? "short" : "long" }));
+  }
   chartTools.destroy();
   assert.equal(listeners.size, 0);
 });

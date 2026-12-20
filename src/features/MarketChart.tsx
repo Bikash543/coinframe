@@ -1,14 +1,17 @@
 "use client";
+import { ChartTrend } from "./ChartTrend";
 import ChartWorkspace, { type ChartTargets } from "./ChartWorkspace";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CandlestickChart, ChartLine, ChevronDown, Maximize2, Minimize2, Star } from "lucide-react";
 import type { Account } from "./engine";
 import { paperChart, type PaperChart } from "./paperChart";
+import s from "./paperLevels.module.css";
 import { Coin, Delta } from "./Prices";
 import { price } from "@/lib/format";
 import { INTERVALS, venue, type Ticker, type Candle } from "@/lib/market";
 
 export default function MarketChart({
+  now,
   symbol,
   openSearch,
   interval,
@@ -24,6 +27,7 @@ export default function MarketChart({
   targets,
   archive,
 }: {
+  now?: number;
   symbol: string;
   openSearch?: () => void;
   interval: number;
@@ -39,9 +43,10 @@ export default function MarketChart({
   targets?: ChartTargets;
   archive?: PaperChart;
 }) {
+  const selectedId = targets?.selected;
   const orders = useMemo(
-    () => (paper ? paperChart(paper, symbol, interval) : undefined),
-    [paper, symbol, interval],
+    () => (paper ? paperChart(paper, symbol, interval, selectedId) : undefined),
+    [paper, symbol, interval, selectedId],
   );
   const draft = targets?.selected === "new" ? targets.options[0] : undefined;
   const tp = draft?.takeProfit,
@@ -169,6 +174,7 @@ export default function MarketChart({
           </button>
         </div>
       </div>
+      {!archive && now !== undefined && <ChartTrend now={now} candles={candles} interval={interval} />}
       <ChartWorkspace
         key={(owner ?? "guest") + ":" + symbol}
         owner={owner}
@@ -181,7 +187,26 @@ export default function MarketChart({
         loading={loading}
         retry={retry}
       />
-      {!!orders?.levels.length && (
+      {targets && targets.options.length > 1 && (
+        <ul className={s.tickets} aria-label={symbol + " paper order levels"}>
+          {targets.options.slice(1).map((ticket) => (
+            <li key={ticket.id}>
+              <button
+                type="button"
+                aria-pressed={ticket.id === selectedId}
+                onClick={() => targets.select(ticket.id)}
+              >
+                <b>{ticket.label}</b>
+                <span>
+                  TP {ticket.takeProfit ? price(ticket.takeProfit) : "—"} · SL{" "}
+                  {ticket.stopLoss ? price(ticket.stopLoss) : "—"}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!targets && !!orders?.levels.length && (
         <ul
           className="flex gap-5 overflow-x-auto border-t border-(--line) px-1 pt-2 text-[11px] whitespace-nowrap tabular-nums"
           aria-label={symbol + " paper order levels"}
@@ -190,7 +215,11 @@ export default function MarketChart({
             <li key={level.price}>
               <b
                 className={
-                  level.tone === "buy" ? "positive" : level.tone === "sell" ? "negative" : "text-(--blue)"
+                  level.tone === "buy"
+                    ? "positive"
+                    : level.tone === "sell"
+                      ? "negative"
+                      : "text-(--blue)"
                 }
               >
                 {level.title}

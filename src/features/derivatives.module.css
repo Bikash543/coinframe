@@ -1,3 +1,18 @@
+.contract,
+.card {
+  font-variant-numeric: tabular-nums;
+}
+.contract > .heading {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.contract .notice {
+  margin: 12px 18px 0;
+  text-align: center;
+}
+.contract button:global(.control) {
+  min-width: 106px;
+}
 .metrics,
 .amounts,
 .pair {
@@ -5,10 +20,20 @@
   gap: var(--gap);
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.metric,
+.metrics {
+  gap: 0;
+  padding: 16px 0;
+}
+.metric {
+  padding-inline: 18px;
+  min-width: 0;
+}
+.metric + .metric {
+  border-left: 1px solid var(--line);
+}
 .card,
 .note {
-  padding: 17px 19px;
+  padding: 16px 18px;
   min-width: 0;
 }
 .metric,
@@ -36,9 +61,11 @@
   overflow-wrap: anywhere;
 }
 .metric strong {
-  font-size: clamp(18px, 1.7vw, 25px);
+  font-weight: 610;
+  line-height: 1.3;
+  font-size: clamp(18px, 1.65vw, 24px);
   color: var(--ink);
-  margin: 7px 0 3px;
+  margin: 5px 0 2px;
 }
 .metric small {
   font-size: 11.5px;
@@ -62,10 +89,7 @@
 }
 .state {
   color: var(--muted);
-  background: var(--soft);
-  padding: 3px 8px;
-  font-size: 11px;
-  border-radius: 5px;
+  font-size: 12px;
   gap: 6px;
   font-weight: 570;
 }
@@ -78,21 +102,22 @@
 }
 .state[data-live="true"] {
   color: var(--green);
-  background: var(--gain-soft, #e6f8f2);
 }
 .pair {
   grid-template-columns: minmax(0, 1.55fr) minmax(345px, 1fr);
 }
+.contract h2,
 .card h2 {
   font-size: 16px;
 }
 .amounts {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 16px 0;
+  margin: 14px 0;
   gap: 8px;
 }
 .amounts b {
   font-size: 18px;
+  font-weight: 610;
   margin-top: 3px;
 }
 .split {
@@ -109,9 +134,14 @@
   color: var(--body);
   font-weight: 560;
 }
+.split :global(.balance-bar) {
+  margin: 8px 0 5px;
+  border-radius: 2px;
+}
 .split strong,
 .latest strong {
-  font-size: 16px;
+  font-size: 17px;
+  font-weight: 610;
   color: var(--ink);
   letter-spacing: -0.02em;
 }
@@ -147,7 +177,7 @@
     linear-gradient(to bottom, transparent 49%, var(--line) 50%, transparent 51%) 0 0 / 100% 50%;
 }
 .history {
-  height: 116px;
+  height: 130px;
 }
 .bucket {
   flex: 1;
@@ -197,7 +227,7 @@
 }
 .axis {
   margin-top: 6px;
-  font-size: 10.5px;
+  font-size: 11px;
   gap: 3px;
 }
 .tape {
@@ -212,7 +242,8 @@
 }
 .tape th,
 .tape td {
-  padding: 5px 3px;
+  padding: 7px 3px;
+  white-space: nowrap;
   border-bottom: 1px solid var(--line);
   font-weight: 500;
 }
@@ -240,12 +271,12 @@
   .pair {
     grid-template-columns: minmax(0, 1fr) minmax(310px, 0.9fr);
   }
-  .metric,
+  .contract > .heading,
   .card {
-    padding: 14px;
+    padding: 13px;
   }
-  .metrics {
-    gap: 9px;
+  .metric {
+    padding-inline: 13px;
   }
 }
 @media (max-width: 805px) {
@@ -254,23 +285,44 @@
   }
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0;
+  }
+  .metric {
+    padding-block: 13px;
+  }
+  .metric:nth-child(odd) {
+    border-left: none;
+  }
+  .metric:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
   }
   .empty {
     min-height: 98px;
   }
 }
 @media (max-width: 530px) {
-  .metric,
+  .contract > .heading,
   .card,
   .note {
     padding: 13px 12px;
   }
-  .metric,
-  .amounts {
-    font-size: 11px;
+  .metric {
+    padding: 12px 10px;
   }
   .metric small {
-    font-size: 10.5px;
+    font-size: 11px;
+  }
+  .contract .row {
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 4px 7px;
+  }
+  .row h2 {
+    grid-column: 1/-1;
+  }
+  .contract button:global(.control) {
+    min-width: 0;
+    padding-inline: 8px;
   }
   .amounts b {
     font-size: 15px;
@@ -288,21 +340,32 @@
     gap: 6px;
   }
   .heading :global(.tabs) button {
+    min-height: 35px;
     padding: 0 7px;
   }
   .metric strong {
     font-size: 17px;
   }
-  .tape th {
-    font-size: 10px;
-  }
   .tape td {
     font-size: 11px;
   }
-  .row {
-    gap: 7px;
-  }
   .row h2 {
     font-size: 15px;
+  }
+}
+
+@media (max-width: 365px) {
+  .metric,
+  .amounts {
+    font-size: 11.5px;
+  }
+  .metric strong {
+    font-size: 15.5px;
+  }
+  .amounts b {
+    font-size: 14px;
+  }
+  .contract .row h2 {
+    font-size: 14px;
   }
 }

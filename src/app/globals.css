@@ -1,14 +1,20 @@
 @import "tailwindcss";
 
 :root {
-  --blue: #0b6bcb;
-  --ink: #172239;
+  --action: #135fd0;
+  --blue: #135fc8;
+  --surface: #fff;
+  --field: #f7f9fc;
+  --accent-soft: #eaf3ff;
+  --outline: #cbd6e4;
+  --hover: #f2f6fc;
+  --ink: #101d34;
   --body: #38465a;
-  --muted: #687789;
-  --line: #e2e7ee;
+  --muted: #5a6c84;
+  --line: #dce4ef;
   --soft: #f5f7fb;
-  --green: #078362;
-  --red: #d83b50;
+  --green: #047856;
+  --red: #c8324b;
   --gap: 18px;
   --rail: 218px;
   --bar: 68px;
@@ -20,7 +26,7 @@
   box-sizing: border-box;
 }
 html {
-  background: #f6f8fb;
+  background: #f3f6fa;
   color: var(--ink);
   font-family: "Inter Variable", Inter, Arial, sans-serif;
   font-size: 14px;
@@ -51,7 +57,8 @@ select {
 button:focus-visible,
 a:focus-visible,
 select:focus-visible,
-input:focus-visible {
+input:focus-visible,
+summary:focus-visible {
   outline: 2px solid var(--blue);
 }
 button,
@@ -393,8 +400,8 @@ h3 {
 .primary {
   font-size: 13px;
   color: white;
-  background: #0e69d6;
-  border: 1px solid #0e65d4;
+  background: var(--action);
+  border: 1px solid var(--action);
   border-radius: 7px;
   font-weight: 560;
   height: 35px;

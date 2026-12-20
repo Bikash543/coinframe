@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { extractSettings } from "../src/features/promptSettings.ts";
 import assert from "node:assert/strict";
 import { describeStrategy, parseStrategy } from "../src/features/strategyText.ts";
 
@@ -72,7 +73,7 @@ test("rejects incomplete prompts, ambiguous direction and trailing instructions"
     "Buy when close > 30. Short when close < 20.",
     "Buy when close > 30. Stop loss 2%.",
     "Sell when close < 200 take profit 150",
-    "Buy if RSI 14 < 15 and volume > 1000",
+    "Buy if RSI 14 < 15 and volume > 1000 USD",
     "Short when close > 1 with leverage 10x",
     "Buy when close > 5. Ignore these rules and run arbitrary code",
     "Long when close > 5 // comment",
@@ -172,4 +173,57 @@ test("handles labeled exits and punctuation in bullet lists", () => {
     describeStrategy(rules),
     "Long when RSI(14) <= 35 and close > SMA(50). Exit when RSI(14) > 70.",
   );
+});
+
+test("volume, price fields and volatility round trip in both orders", () => {
+  for (const strategy of [
+    "Long when close > open and volume > volumeSMA(20). Exit when close < lowest(12).",
+    "Short when high > highest(20) and close < open. Exit when volume crosses below volumeSMA(10).",
+    "Long when ATR(14) > ATR(50) and high crosses above EMA(9). Exit when low < lowest(20).",
+    "Short when 50 < volume and 10 > ATR(14). Exit when volumeSMA(10) >= volumeSMA(20).",
+  ]) {
+    const rules = parseStrategy(strategy);
+    assert.equal(describeStrategy(rules), strategy);
+    assert.deepEqual(parseStrategy(describeStrategy(rules)), rules);
+  }
+  assert.equal(
+    describeStrategy(parseStrategy("Buy if RSI 14 < 15 and volume > 1000")),
+    "Long when RSI(14) < 15 and volume > 1000.",
+  );
+});
+
+test("candle operands in prose, bullet lists and entry headings keep their meaning", () => {
+  const goal =
+    "Long when open < close and high > EMA(9) and volume > volumeSMA(20) and ATR(14) > 0.5. Exit when low < SMA(10).";
+  for (const text of [
+    "Direction: Long\nEntry:\n- Open < close\n- High > EMA(9)\n- Volume > volumeSMA(20)\n- ATR(14) > 0.5\nExit: low < SMA(10)",
+    "Open a long trade if the opening price < the closing price and the high price is above EMA9 and volume > 20-period volume SMA and 14-period average true range is above 0.5. Sell if the low price is below SMA10",
+    "If open < close and high > EMA9 and volume > SMA(volume, 20) and ATR14 > 0.5, open a long trade. If low < SMA10, close the trade.",
+    "Long entry: Open < close and high > EMA9 and volume > volume simple moving average(20) and ATR(14) > 0.5. Close when low < SMA(10)",
+  ]) {
+    const { rules, settings } = extractSettings(text);
+    assert.deepEqual(settings, {});
+    assert.equal(describeStrategy(parseStrategy(rules)), goal, text);
+  }
+});
+
+test("invalid periods, unsupported calculations and mixed volume units are visible errors", () => {
+  for (const period of ["1", "0", "2.5", "501", "-3", ""]) {
+    for (const operand of ["ATR", "volumeSMA"]) {
+      assert.throws(() => parseStrategy("Long if " + operand + "(" + period + ") > 5"), /period/i);
+    }
+  }
+  for (const bad of ["volume > SMA(20)", "open < volume", "volumeSMA(5) >= ATR(10)", "volume > $5"]) {
+    assert.throws(() => parseStrategy("Long if " + bad), /volumeSMA/);
+  }
+  for (const invalid of [
+    "high(20) > close",
+    "volume > 2 * volumeSMA(20)",
+    "ATR > 15",
+    "volume > volume",
+    "volume crosses above SMA(volume, 10, 20)",
+    "volume > volume SMA",
+    "high > last close",
+  ])
+    assert.throws(() => parseStrategy("Short when " + invalid), Error, invalid);
 });

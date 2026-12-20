@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   keyFor,
+  targetDistance,
   ruleId,
   arm,
   evaluate,
@@ -86,4 +87,12 @@ test("storage separates accounts, restores valid rows once and limits growth", (
   assert.equal(arm(many, alert, quote(109), t), many);
   const full = tick(many, quote(150, t + 1)).next;
   assert.deepEqual(readAlerts(JSON.stringify(full), symbols), full);
+});
+
+test("distance uses the current spot quote and doesn't round tiny moves to zero", () => {
+  assert.equal(targetDistance(101, 100), "1.00% above spot");
+  assert.equal(targetDistance(0.00000007, 0.0000001), "30.00% below spot");
+  assert.equal(targetDistance(50000.01, 50000), "<0.01% above spot");
+  assert.equal(targetDistance(20, 20), "At target");
+  assert.equal(targetDistance(20, 0), "Distance unavailable");
 });

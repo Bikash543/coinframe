@@ -54,3 +54,29 @@ export function reactionOdds(history?: History) {
   const bearish = flat ? Math.round((1000 * down) / total) / 10 : Math.round((100 - bullish) * 10) / 10;
   return { total, bullish, bearish, flat, first, last };
 }
+
+// Some FOMC meetings straddle two months. The published range ends in the second one.
+export function meetingEnd(year: string, months: string, day: string) {
+  const end = months.split("/").at(-1)?.trim();
+  if (!end || !/^\d{4}$/.test(year) || !/^\d{1,2}$/.test(day)) return null;
+  const names = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+  ];
+  const month = names.findIndex(
+    (name) => name === end.toLowerCase() || name.slice(0, 3) === end.toLowerCase(),
+  );
+  if (month < 0 || +day <= 0) return null;
+  const time = Date.UTC(+year, month, +day);
+  return new Date(time).getUTCMonth() === month ? time : null;
+}

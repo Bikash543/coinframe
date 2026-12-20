@@ -8,10 +8,16 @@ import {
   CircleHelp,
   RefreshCw,
   Star,
+  CircleCheck,
+  CircleMinus,
+  Minus,
 } from "lucide-react";
 import Link from "next/link";
-import { analyze } from "./signals";
-import { Coin, Delta } from "./Prices";
+import { analyze, timeframeSummary } from "./signals";
+import replay from "./signalReplay.json";
+import { Coin, Delta, Spark } from "./Prices";
+import SignalScan from "./SignalScan";
+import s from "./signal.module.css";
 import { venue, type Ticker, type Candle } from "@/lib/market";
 import { coinNames } from "@/lib/sections";
 import { price, short, clock } from "@/lib/format";
@@ -89,7 +95,7 @@ function useSignal(symbol: string) {
       const [context, ...history] = await Promise.all([
         get<Context>("/api/signals?symbol=" + symbol, signal),
         ...periods.map((n) =>
-          get<{ candles: Candle[] }>(
+          get<{ symbol: string; interval: number; candles: Candle[] }>(
             "/api/markets?kind=candles&limit=120&symbol=" + symbol + "&interval=" + n,
             signal,
           ),
@@ -101,8 +107,14 @@ function useSignal(symbol: string) {
         timer = setTimeout(load, 3000);
         return;
       }
-      const samples = saveSnapshot(context?.dominance ?? null);
-      setState({ context, bars: history.map((entry) => entry?.candles ?? []), now, samples });
+      const matched = context?.symbol === symbol ? context : null;
+      const samples = saveSnapshot(matched?.dominance ?? null);
+      const bars = history.map((entry, index) =>
+        entry?.symbol === symbol && entry.interval === periods[index] && Array.isArray(entry.candles)
+          ? entry.candles
+          : [],
+      );
+      setState({ context: matched, bars, now, samples });
       setBusy(false);
       timer = setTimeout(load, Math.min(30000, 300000 - (now % 300000) + 4000));
     }
@@ -126,19 +138,37 @@ function useSignal(symbol: string) {
 function signed(n: number) {
   return (n > 0 ? "+" : "") + n.toFixed(3) + " pp";
 }
-function metric(n: number | null, format: (x: number) => string) {
-  return n === null ? "—" : format(n);
+function periodName(minutes: Period) {
+  return minutes === 60 ? "1h" : minutes + "m";
 }
 
+function readPeriod(state: AnalysisData | undefined, period: Period, index: number) {
+  if (!state) return null;
+  const end = Math.floor(state.now / (period * 60000)) * period * 60000;
+  const oi = state.context?.oi;
+  const change = oi?.closedAt[period] === end ? oi.change[period] : null;
+  const bars = state.bars[index];
+  const result = analyze(bars, period, change, state.now);
+  const closes = result.closedAt
+    ? bars
+        .filter((c) => c.time * 1000 < end)
+        .slice(-36)
+        .map((c) => c.close)
+    : [];
+  return { ...result, change, closes };
+}
+
+type IntervalProps = { minutes: Period; onInterval: (n: Period) => void };
 const Conditions = memo(function Conditions({
   symbol,
   view,
-}: {
+  minutes,
+  onInterval,
+}: IntervalProps & {
   symbol: string;
-  view: (m: number) => void;
+  view: (n: number) => void;
 }) {
   const { state: sample, busy, refresh } = useSignal(symbol);
-  // Invalidate the previous analysis at the next close, including after a sleeping tab wakes up.
   const [boundary, setBoundary] = useState(0);
   useEffect(() => {
     const check = () => setBoundary(Math.floor(Date.now() / 300000) * 300000);
@@ -152,199 +182,414 @@ const Conditions = memo(function Conditions({
   const state = sample && sample.now >= boundary ? sample : undefined;
   const oi = state?.context?.oi;
   const share = state?.context?.dominance;
+  const delta = dominanceDelta(state?.samples ?? [], minutes);
+  const rows = periods.map((p, i) => readPeriod(state, p, i));
+  const current = rows[periods.indexOf(minutes)];
+  const closed = current?.closedAt;
+  const verdict = timeframeSummary(rows, periods.indexOf(minutes));
+  const last = current?.closes.at(-1);
+  const low = current?.rangeLow,
+    high = current?.rangeHigh;
+  const rangePosition =
+    last && low && high && low < high
+      ? Math.max(0, Math.min(100, ((last - low) / (high - low)) * 100))
+      : null;
+  const label = periodName(minutes);
+  const values = [
+    current?.priceChange != null ? <Delta key="move" value={current.priceChange} /> : "—",
+    current?.rsi?.toFixed(1) ?? "—",
+    current?.volumeRatio != null ? current.volumeRatio.toFixed(2) + "×" : "—",
+    current?.change != null ? <Delta key="oi" value={current.change} /> : "—",
+    current?.adx?.toFixed(1) ?? "—",
+    current?.rangeEvent ?? current?.rangeStatus ?? "—",
+  ];
+  const checks = current?.checks ?? [];
+  const core = checks.slice(0, 4).filter((c) => c.passed).length;
+  const trend = current?.direction;
+  const level = trend === "Up" ? current?.rangeHigh : trend === "Down" ? current?.rangeLow : null;
+  const labelLevel = current?.rangeEvent
+    ? "Closed back inside"
+    : level
+      ? (trend === "Up" ? "Above " : "Below ") + price(level)
+      : "Prior 20 candles";
   const missing = state ? "Unavailable" : "Loading…";
   return (
     <>
-      <div className="context-grid">
-        <section className="panel insight">
-          <span className="insight-label">
-            Open interest <small>Perpetual</small>
-          </span>
-          <strong>
-            {oi ? (oi.valueUsd ? "$" + short(oi.valueUsd) : short(oi.value) + " contracts") : missing}
-          </strong>
-          <span>
-            {oi ? (
-              <>
-                <a target="_blank" rel="noreferrer" href={oi.sourceUrl}>
-                  Gate · {oi.contract}
-                </a>{" "}
-                · {clock(oi.asOf)} UTC
-              </>
-            ) : state ? (
-              "No verified contract data"
-            ) : (
-              "Checking Gate contracts"
-            )}
-          </span>
-        </section>
-        {(["btc", "usdt"] as const).map((asset) => (
-          <section key={asset} className="panel insight">
-            <span className="insight-label">
-              {asset.toUpperCase()} dominance <small>Global</small>
-            </span>
-            <strong>{share ? share[asset].toFixed(2) + "%" : missing}</strong>
-            <span>
-              {share ? (
-                <>
-                  <a href={share.sourceUrl} target="_blank" rel="noreferrer">
-                    CoinLore
-                  </a>{" "}
-                  · {clock(asset === "btc" ? share.btcAsOf : share.usdtAsOf)} UTC
-                </>
-              ) : (
-                "Share of total crypto market cap"
-              )}
-            </span>
-          </section>
-        ))}
-      </div>
-      <div className="condition-heading">
-        <h2>Timeframe analysis</h2>
-        <button className="control" disabled={busy} onClick={refresh}>
-          <RefreshCw size={14} />
-          {busy ? "Checking…" : "Refresh"}
-        </button>
-      </div>
-      <div className="context-grid">
-        {periods.map((m, i) => {
-          const end = state ? Math.floor(state.now / (m * 60000)) * m * 60000 : 0;
-          const change = oi?.closedAt[m] === end ? oi.change[m] : null;
-          const result = state ? analyze(state.bars[i], m, change, state.now) : null;
-          const trend = dominanceDelta(state?.samples ?? [], m);
-          const tag = result?.state ?? "Loading…";
-          const positive = tag === "Long bias",
-            negative = tag === "Short bias";
-          return (
-            <section key={m} className="panel condition">
-              <div className="condition-title">
-                <h3>{m === 60 ? "1 hour" : m + " minutes"}</h3>
-                <span
-                  className={"outcome " + (positive ? "positive" : negative ? "negative" : "pending")}
-                >
-                  {positive ? <ArrowUpRight size={14} /> : negative ? <ArrowDownRight size={14} /> : null}
-                  {tag}
+      <div className={s.verdict} data-side={verdict.side} aria-label="Multi-timeframe analysis">
+        <div>
+          <span className={s.reviewTitle}>{label} momentum</span>
+          <strong>{verdict.title}</strong>
+          <span className={s.explain}>{verdict.detail}</span>
+        </div>
+        <div className={s.range}>
+          <span className={s.reviewTitle}>Prior 20 candles</span>
+          {rangePosition !== null && last && high && low ? (
+            <>
+              <div
+                className={s.rangeScale}
+                aria-label={
+                  "Low " + price(low) + ", high " + price(high) + ", latest close " + price(last)
+                }
+              >
+                <span>{price(low)}</span>
+                <span className={s.rangeLine}>
+                  <i style={{ left: rangePosition + "%" }} />
                 </span>
+                <span>{price(high)}</span>
               </div>
-              <small>
-                {result?.closedAt
-                  ? "Closed " + clock(result.closedAt) + " UTC"
-                  : "Completed candles only"}
-              </small>
-              <dl>
-                <div>
-                  <dt>Price change</dt>
-                  <dd>{result?.priceChange != null ? <Delta value={result.priceChange} /> : "—"}</dd>
-                </div>
-                <div>
-                  <dt>Open interest</dt>
-                  <dd>{change != null ? <Delta value={change} /> : "—"}</dd>
-                </div>
-                <div>
-                  <dt>RSI (14)</dt>
-                  <dd>{metric(result?.rsi ?? null, (n) => n.toFixed(1))}</dd>
-                </div>
-                <div>
-                  <dt>Relative volume</dt>
-                  <dd>{metric(result?.volumeRatio ?? null, (n) => n.toFixed(2) + "×")}</dd>
-                </div>
-                <div>
-                  <dt>EMA 9</dt>
-                  <dd>{metric(result?.emaFast ?? null, price)}</dd>
-                </div>
-                <div>
-                  <dt>EMA 21</dt>
-                  <dd>{metric(result?.emaSlow ?? null, price)}</dd>
-                </div>
-                {trend ? (
-                  <>
-                    <div>
-                      <dt>BTC dominance</dt>
-                      <dd>{signed(trend.btc)}</dd>
-                    </div>
-                    <div>
-                      <dt>USDT dominance</dt>
-                      <dd>{signed(trend.usdt)}</dd>
-                    </div>
-                  </>
-                ) : null}
-              </dl>
-              <p>{result?.reason ?? "Checking completed candles and matching open interest…"}</p>
-              <button className="link" onClick={() => view(m)}>
-                <ChartNoAxesCombined size={15} />
-                View {m === 60 ? "1h" : m + "m"} chart
-              </button>
-            </section>
-          );
-        })}
+              <span className={s.explain}>
+                {current?.rangeEvent ?? current?.rangeStatus} · Closed at {price(last)}
+              </span>
+            </>
+          ) : (
+            <strong>Range unavailable</strong>
+          )}
+        </div>
+        <div>
+          <span className={s.reviewTitle}>Distance from EMA 9</span>
+          <strong>{current?.distance != null ? current.distance.toFixed(2) + " ATR" : "—"}</strong>
+          <span className={s.explain}>
+            {current?.atr ? "Avg. true range " + price(current.atr) : "Waiting for volatility data"}
+          </span>
+        </div>
       </div>
-      <section className="panel guide signal-guide">
-        <h2>
-          <CircleHelp size={17} /> How to read Signal
-        </h2>
-        <p>
-          Long and short biases describe historical conditions. They do not predict returns or submit
-          orders. Wait means the checks disagree or open interest is missing.
-        </p>
-        <details>
-          <summary>Which conditions trigger each bias?</summary>
-          <p>
-            Both require rising Gate perpetual open interest in contracts and at least 1.2× the average
-            volume of the preceding 20 candles. A long bias also requires a rising close above EMA 9, EMA
-            9 above EMA 21 and RSI of at least 55. A short bias requires a falling close below EMA 9, EMA
-            9 below EMA 21 and RSI of 45 or less.
-          </p>
-          <p>
-            Each timeframe uses its latest completed UTC candle and the matching change in contracts.
-            Price and volume come from {venue(symbol)} spot. A contract represents exposure on both sides,
-            so open interest alone cannot show direction.
-          </p>
-        </details>
-        <details>
-          <summary>How does dominance affect the analysis?</summary>
-          <p>
-            Dominance measures the share of total crypto market value. A rising BTC share means Bitcoin is
-            gaining market share. Rising USDT share can reflect falling prices elsewhere or growth in
-            stablecoin supply. Neither identifies buyers or sellers in {symbol}.
-          </p>
-          <p>
-            Market context comes from{" "}
-            <a href="https://www.coinlore.com/" target="_blank" rel="noreferrer">
-              CoinLore
+      <div className={s.body}>
+        <section className={s.periods} aria-label="Timeframe analysis">
+          <div className={s.heading}>
+            <h2>Timeframes</h2>
+            <span className={s.summary}>{state ? verdict.covered + " of 3 with OI" : "Checking…"}</span>
+          </div>
+          <div className={s.rows} role="group" aria-label="Analysis timeframe">
+            {periods.map((p, i) => {
+              const row = rows[i];
+              const side =
+                row?.state === "Long bias" ? "up" : row?.state === "Short bias" ? "down" : "wait";
+              const Icon = side === "up" ? ArrowUpRight : side === "down" ? ArrowDownRight : Minus;
+              return (
+                <button
+                  type="button"
+                  aria-pressed={p === minutes}
+                  key={p}
+                  onClick={() => onInterval(p)}
+                  className={s.period}
+                >
+                  <b>{periodName(p)}</b>
+                  <span className={s.spark} title="Last 36 closed candles, colored by the latest change">
+                    {row?.closes.length ? (
+                      <Spark data={row.closes} down={(row.priceChange ?? 0) < 0} />
+                    ) : (
+                      <span />
+                    )}
+                  </span>
+                  <span className={s.direction}>
+                    {row?.priceTrend && <span data-trend={row.priceTrend}>{row.priceTrend}</span>}
+                    {row?.priceChange != null ? <Delta value={row.priceChange} /> : <span>—</span>}
+                  </span>
+                  <span
+                    className={s.badge}
+                    data-side={side}
+                    title={
+                      row?.change === null && row.closedAt
+                        ? "Missing open interest at the close"
+                        : row?.reason
+                    }
+                  >
+                    <Icon size={14} aria-hidden />
+                    {!row
+                      ? "Loading"
+                      : !row.closedAt
+                        ? "No data"
+                        : row.change == null
+                          ? "OI missing"
+                          : row.state}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+        <section className={s.detail} aria-label={symbol + " " + label + " conditions"}>
+          <div className={s.heading}>
+            <h2>{label} checks</h2>
+            {closed && (
+              <span className={s.counter} title="Core rules passed and extra breakout rules passed">
+                {core}/4 core · {checks.slice(4).filter((c) => c.passed).length}/2 breakout
+              </span>
+            )}
+            <div className={s.actions}>
+              <small>
+                {closed ? "Closed " + clock(closed).slice(0, 5) + " UTC" : "Closed candles only"}
+              </small>
+              <button
+                className="icon-button"
+                title="Refresh analysis"
+                aria-label="Refresh analysis"
+                disabled={busy}
+                onClick={refresh}
+              >
+                <RefreshCw size={14} />
+              </button>
+              <button
+                className={s.chart}
+                onClick={() => view(minutes)}
+                aria-label={"View " + label + " chart"}
+              >
+                <ChartNoAxesCombined size={15} />
+                Chart
+              </button>
+            </div>
+          </div>
+          {closed ? (
+            <>
+              <dl className={s.checks}>
+                {checks.map((check, i) => {
+                  const Icon = check.passed
+                    ? CircleCheck
+                    : check.passed === null
+                      ? CircleHelp
+                      : CircleMinus;
+                  return (
+                    <div key={check.name}>
+                      <dt>
+                        <Icon
+                          size={14}
+                          className={check.passed ? "positive" : s.muted}
+                          aria-label={
+                            check.passed ? "Met" : check.passed === null ? "Missing" : "Not met"
+                          }
+                        />
+                        {check.name}
+                      </dt>
+                      <dd>
+                        {values[i]}
+                        <small>{i === 5 ? labelLevel : check.target}</small>
+                      </dd>
+                    </div>
+                  );
+                })}
+              </dl>
+              <p className={s.reason}>
+                <span>{current.strong ? current.rangeStatus : current.state}</span>
+                {current.change === null
+                  ? "Open interest is missing for this close."
+                  : current.state === "Wait"
+                    ? "Unmet checks include " +
+                      checks
+                        .slice(0, 4)
+                        .filter((c) => !c.passed)
+                        .map((c) => c.name.toLowerCase())
+                        .join(", ") +
+                      "."
+                    : current.reason}
+              </p>
+            </>
+          ) : (
+            <div className={s.fallback}>
+              {state
+                ? (current?.reason ?? "Price data unavailable.")
+                : "Checking completed candles and open interest…"}
+            </div>
+          )}
+        </section>
+      </div>
+      <div className={s.context}>
+        <div>
+          Open interest{" "}
+          {oi ? (
+            <a
+              href={oi.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              title={"Gate · " + oi.contract + " · " + clock(oi.asOf) + " UTC"}
+            >
+              {oi.valueUsd ? "$" + short(oi.valueUsd) : short(oi.value) + " contracts"}
+              <ArrowUpRight size={12} />
             </a>
-            . Changes appear in percentage points once this browser has collected two comparable snapshots
-            near the relevant interval. These snapshots update more slowly than trades and are kept
-            separate from the direction checks.
-          </p>
+          ) : (
+            <b>{missing}</b>
+          )}
+        </div>
+        {(["btc", "usdt"] as const).map((asset) => (
+          <div key={asset}>
+            {asset.toUpperCase()} dominance
+            {share ? (
+              <a
+                href={share.sourceUrl}
+                target="_blank"
+                rel="noreferrer"
+                title={"CoinLore · " + clock(asset === "btc" ? share.btcAsOf : share.usdtAsOf) + " UTC"}
+              >
+                {share[asset].toFixed(2)}%<ArrowUpRight size={12} />
+              </a>
+            ) : (
+              <b>{missing}</b>
+            )}
+            {delta && <small>{signed(delta[asset])}</small>}
+          </div>
+        ))}
+        <details className={s.guide}>
+          <summary>
+            <CircleHelp size={14} />
+            How it works
+            <ChevronDown size={13} />
+          </summary>
+          <div>
+            <p>
+              <b>Price direction.</b> A bullish close sits above EMA 9, which sits above EMA 21. The
+              reverse is bearish. Otherwise the trend is sideways. The percentage is the last candle’s
+              change. A direction alone can still show Wait.
+            </p>
+            <p>
+              <b>Four core checks.</b> Long requires a rising close above EMA 9, EMA 9 above EMA 21 and
+              RSI of at least 55. Short requires a falling close below EMA 9, EMA 9 below EMA 21 and RSI
+              of 45 or less. Both require at least 1.2× the previous 20 candles’ average volume and
+              rising Gate open interest at the exact close. Missing data cannot trigger a signal.
+            </p>
+            <p>
+              <b>Two breakout checks.</b> The close must also beat the previous 20 highs or lows in the
+              same direction, with ADX above 25 and the directional indicators aligned. ADX measures
+              trend strength. A failed break crosses just one edge and closes back inside the range,
+              finishing in the outer third of the candle with a matching body and at least 1.2× volume.
+              This spot pattern can appear without open interest.
+            </p>
+            <p>
+              <b>Alignment.</b> At least two timeframes including the selected one must agree on
+              momentum. An opposing price trend blocks alignment. ATR here is the mean true range of the
+              prior 14 candles. EMA distance shows how far the close is from the 9-period average in
+              those units.
+            </p>
+            <p>
+              CoinLore dominance provides context only. Changes in percentage points appear once enough
+              samples accumulate.
+            </p>
+            <p>
+              <b>
+                {symbol} · {label} · {venue(symbol)} spot.
+              </b>{" "}
+              EMA 9 {current?.emaFast != null ? price(current.emaFast) : "—"} · EMA 21{" "}
+              {current?.emaSlow != null ? price(current.emaSlow) : "—"} · Previous range{" "}
+              {current?.rangeLow != null && current.rangeHigh != null
+                ? price(current.rangeLow) + " – " + price(current.rangeHigh)
+                : "—"}
+              .
+            </p>
+          </div>
         </details>
-      </section>
+      </div>
     </>
   );
 });
+
+const asDate = (raw: string) =>
+  new Date(raw + "T00:00:00Z").toLocaleDateString("en-GB", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+const rate = (hits: number, count: number) => (count ? ((100 * hits) / count).toFixed(2) + "%" : "—");
+function Evidence({ minutes }: { minutes: Period }) {
+  const [period, choose] = useState<"earlier" | "later">("later");
+  const group = replay.rows.find((r) => r.minutes === minutes);
+  if (!group) return null;
+  const rows = group[period];
+  const endEarlier = new Date(Date.parse(replay.split) - 86400000).toISOString().slice(0, 10);
+  const negative = rows.every((r) => r.meanBps !== null && r.meanBps < 0);
+  return (
+    <details className={s.replay}>
+      <summary>
+        <span>Historical check · {periodName(minutes)}</span>
+        <span>
+          {negative
+            ? "All four spot rules averaged a loss after costs."
+            : "Compare outcomes after costs."}
+        </span>
+        <ChevronDown size={15} />
+      </summary>
+      <div>
+        <div className={s.windows} role="group" aria-label="Replay period">
+          <button aria-pressed={period === "earlier"} onClick={() => choose("earlier")}>
+            {asDate(replay.start)} – {asDate(endEarlier)}
+          </button>
+          <button aria-pressed={period === "later"} onClick={() => choose("later")}>
+            {asDate(replay.split)} – {asDate(replay.end)}
+          </button>
+        </div>
+        <table aria-label={periodName(minutes) + " spot replay"}>
+          <thead>
+            <tr>
+              <th>Rule</th>
+              <th>Trades</th>
+              <th>Direction right</th>
+              <th>Profitable</th>
+              <th>Avg. net</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.rule}>
+                <th scope="row">{r.rule}</th>
+                <td>{r.count.toLocaleString("en-US")}</td>
+                <td>{rate(r.hits, r.count)}</td>
+                <td>{rate(r.netHits, r.count)}</td>
+                <td className={r.meanBps < 0 ? "negative" : r.meanBps > 0 ? "positive" : ""}>
+                  {r.meanBps == null ? "—" : (r.meanBps / 100).toFixed(3) + "%"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p>
+          Across {replay.markets} archived spot markets, entries use the next open and exits use the
+          close {replay.hold} candles later. Profitable trades and average net returns include a{" "}
+          {(replay.cost / 100).toFixed(2)}% round-trip cost. Direction counts price moves before costs.
+        </p>
+        <p>
+          Each rule skips overlapping trades on the same coin. Within 1 ATR filters momentum by EMA
+          distance. Failed breaks use the return inside the range. Historical open interest, funding and
+          slippage are unavailable. These figures cover spot patterns only.
+        </p>
+      </div>
+    </details>
+  );
+}
+
 export default function Signal({
+  onTest,
+  minutes,
+  onInterval,
+  watchlist,
   symbol,
   quote,
   openSearch,
   view,
   toggle,
   starred,
-}: {
+  onChoose,
+}: IntervalProps & {
+  onTest: () => void;
+  watchlist: string[];
   symbol: string;
   quote?: Ticker;
   openSearch: () => void;
   view: (n: number) => void;
   toggle: (s: string) => void;
   starred: boolean;
+  onChoose: (symbol: string) => void;
 }) {
   return (
     <>
-      <MarketHeader {...{ symbol, quote, openSearch, toggle, starred }} page="signal" />
-      <Conditions key={symbol} symbol={symbol} view={view} />
+      <div className={"panel " + s.inspector}>
+        <MarketHeader {...{ symbol, quote, openSearch, toggle, starred, onTest }} page="signal" />
+        <Conditions key={symbol} {...{ symbol, view, minutes, onInterval }} />
+        <Evidence minutes={minutes} />
+      </div>
+      <SignalScan {...{ symbol, onChoose, minutes, onInterval, watchlist }} />
     </>
   );
 }
 
 export function MarketHeader({
+  onTest,
   symbol,
   quote,
   openSearch,
@@ -357,10 +602,11 @@ export function MarketHeader({
   openSearch: () => void;
   toggle: (s: string) => void;
   starred: boolean;
+  onTest?: () => void;
   page: "derivatives" | "order-flow" | "signal";
 }) {
   return (
-    <section className="panel signal-asset">
+    <section className={page === "signal" ? "signal-asset" : "panel signal-asset"}>
       <div className="signal-name">
         <button
           className="pair-picker"
@@ -409,6 +655,7 @@ export function MarketHeader({
       </div>
       <Link
         className="control"
+        onNavigate={onTest}
         href={
           page === "signal" ? "/strategy-tester" : page === "order-flow" ? "/derivatives" : "/order-flow"
         }

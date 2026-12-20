@@ -33,6 +33,7 @@ async function read(source: Venue, path: string, ttl: number, barLength = 0): Pr
   const pending = inFlight.get(url);
   if (pending) return pending;
   const task = (async () => {
+    const requestedAt = Date.now();
     const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(9000) });
     if (response.status === 429 || response.status === 418) {
       const wait = Number(response.headers.get("Retry-After")) || 60;
@@ -56,7 +57,9 @@ async function read(source: Venue, path: string, ttl: number, barLength = 0): Pr
         expires = Math.min(expires, start + barLength);
       }
     }
-    const snapshot = { rows, asOf, expires };
+    // A request started before the close may finish after it. Keep that
+    // snapshot provisional even if a later caller receives it from the cache.
+    const snapshot = { rows, asOf: barLength ? Math.min(requestedAt, asOf) : asOf, expires };
     for (const [key, entry] of cached) {
       if (entry.expires <= now) cached.delete(key);
     }
@@ -116,7 +119,7 @@ export async function candles(symbol: string, minutes: number, limit = 720) {
     source === "Gate"
       ? "candlesticks?currency_pair=" + symbol + "_USDT"
       : "klines?symbol=" + symbol + "USDT";
-  const { rows } = await read(
+  const { rows, asOf } = await read(
     source,
     path + "&interval=" + interval + "&limit=" + limit,
     limit === 24 ? 120 : 12,
@@ -124,10 +127,19 @@ export async function candles(symbol: string, minutes: number, limit = 720) {
   );
   return rows
     .map((row) => {
-      if (source === "Binance") return parseCandle(row);
-      if (!Array.isArray(row) || row.length < 7) return null;
-      // Gate lists seconds, quote volume, close, high, low, open, base volume.
-      return parseCandle([Number(row[0]) * 1000, row[5], row[3], row[4], row[2], row[6]]);
+      if (!Array.isArray(row)) return null;
+      // Gate lists seconds, quote volume, close, high, low, open, base volume, closed.
+      const bar = parseCandle(
+        source === "Gate" ? [Number(row[0]) * 1000, row[5], row[3], row[4], row[2], row[6]] : row,
+      );
+      if (!bar) return null;
+      const end = bar.time * 1000 + minutes * 60000;
+      // Binance reports the scheduled inclusive close time, even for a live bar.
+      // Gate also needs to flag its window as complete. Keep live data for charts.
+      const complete =
+        source === "Gate" ? row[7] === "true" || row[7] === true : Number(row[6]) === end - 1;
+      bar.closed = complete && asOf >= end;
+      return bar;
     })
     .filter((c) => c !== null)
     .sort((a, b) => a.time - b.time);

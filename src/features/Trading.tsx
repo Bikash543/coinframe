@@ -1,8 +1,17 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { applyFunding, flagUnverifiedCloses, knownFunding, type FundingData } from "./paperFunding";
+import {
+  FundingPanel,
+  PaperContext,
+  TrendWarning,
+  useTrendWarning,
+  usePaperFunding,
+} from "./PaperContext";
 import Link from "next/link";
-import { memo, useEffect, useEffectEvent, useMemo, useState, type ComponentProps } from "react";
+import { Pencil } from "lucide-react";
+import { memo, useEffect, useEffectEvent, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { ChartTargets } from "./ChartWorkspace";
 import MarketChart from "./MarketChart";
 import { price } from "@/lib/format";
@@ -14,6 +23,13 @@ import {
   exitError,
   estimateExit,
   expectedEntry,
+  breakEven,
+  openingFee,
+  defaultPaperFees,
+  maxPaperFee,
+  paperFees,
+  liquidation,
+  type ExitBasis,
   orderError,
   processQuote,
   pendingExitError,
@@ -22,6 +38,10 @@ import {
   mark,
   placeOrder,
   startingCash,
+  adjustFunds,
+  minimumStartingBalance,
+  maxStartingBalance,
+  realizedProfit,
   usable,
 } from "./engine";
 import type { Account, Exits, Position, Quote, Side, Order } from "./engine";
@@ -36,6 +56,10 @@ type Props = Quote & {
 };
 const cash = (n: number) =>
   n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const feeText = (v: number) =>
+  v > 0 && v < 0.0001
+    ? "<0.0001"
+    : v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const pct = (v: number) => (v * 100).toFixed(2) + "%";
 const color = (n: number) => (n > 0 ? s.green : n < 0 ? s.red : "");
 const stamp = (ms: number) =>
@@ -68,7 +92,15 @@ export default function TradingWorkspace(props: Workspace) {
   const { account, now, store, wallet, view } = usePaperAccount(props.owner, visible);
   const { privateMode, conflict } = view;
   const [message, setMessage] = useState("");
+  const [adjusting, setAdjusting] = useState(false);
+  const openFunds = () => setAdjusting(true);
+  const [chartTicket, setChartTicket] = useState<{ symbol: string; id: string }>();
+  function focusTicket({ symbol, id }: { symbol: string; id: string }) {
+    setChartTicket({ symbol, id });
+    props.onSymbol(symbol);
+  }
   const { quotes, route, chart } = props;
+  const funding = usePaperFunding(account, route === "paper-trading" ? props.symbol : "");
   const activeSymbols = useMemo(
     () => new Set(account ? [...account.positions, ...account.pending].map((t) => t.symbol) : []),
     [account],
@@ -81,25 +113,25 @@ export default function TradingWorkspace(props: Workspace) {
   }, [quotes, activeSymbols]);
 
   function commit(next: Account, text: string) {
-    const saved = store(next);
+    const saved = store(flagUnverifiedCloses(account, next, funding));
     setMessage(saved ? text : "Another tab changed the account. Review your orders and try again.");
     return saved;
   }
   // Settle every watched symbol in one update, even while viewing another dashboard page.
   const settle = useEffectEvent(() => {
-    if (!account || !active.size || conflict) return;
-    let next = account;
+    if (!account || conflict) return;
     const time = Date.now();
+    let next = applyFunding(account, funding, time);
     for (const quote of active.values()) next = processQuote(next, quote, time);
     if (next === account) return;
     const filled = account.pending.length - next.pending.length;
     const closed = account.positions.length + filled - next.positions.length;
-    const exit = next.history[0];
+    const exit = next.history.find((h) => !account.history.some((previous) => h.id === previous.id));
     commit(
       next,
       [
         filled ? filled + " limit " + (filled === 1 ? "order filled." : "orders filled.") : "",
-        closed === 1
+        closed === 1 && exit
           ? exit.symbol +
             " · " +
             exit.reason +
@@ -117,7 +149,7 @@ export default function TradingWorkspace(props: Workspace) {
     );
   });
   useEffect(() => {
-    if (!active.size) return;
+    if (!active.size && !account?.positions.length) return;
     let current = true;
     queueMicrotask(() => {
       if (current) settle();
@@ -125,7 +157,7 @@ export default function TradingWorkspace(props: Workspace) {
     return () => {
       current = false;
     };
-  }, [active, now, conflict]);
+  }, [active, now, conflict, funding, account?.positions.length]);
 
   if (!visible) return null;
   if (account === undefined) return <section className={s.box}>Loading demo account…</section>;
@@ -133,7 +165,17 @@ export default function TradingWorkspace(props: Workspace) {
     return (
       <section className={s.box}>
         Your saved demo account is unreadable.
-        <button className={s.button} onClick={() => commit(blank, "Demo account reset.")}>
+        <button
+          className={s.button}
+          onClick={() => {
+            if (
+              window.confirm(
+                "Erase the unreadable demo account and reset to 10,000 USDT? This clears trades and reviews on synced devices.",
+              )
+            )
+              commit(blank, "Demo account reset.");
+          }}
+        >
           Reset account
         </button>
       </section>
@@ -152,15 +194,154 @@ export default function TradingWorkspace(props: Workspace) {
   return (
     <div className={s.wrap}>
       {cloud}
-      <PaperDesk key={props.symbol} quote={props} {...{ account, now, commit, chart }} />
+      <PaperContext.Provider value={{ funding, candles: chart.candles, interval: chart.interval }}>
+        <PaperDesk
+          key={props.symbol}
+          quote={props}
+          target={chartTicket?.symbol === props.symbol ? chartTicket.id : undefined}
+          setTarget={(id) => setChartTicket({ symbol: props.symbol, id })}
+          {...{ account, now, commit, chart, openFunds }}
+        />
+      </PaperContext.Provider>
       {message && (
         <p className={s.feedback} role="status">
           {message}
         </p>
       )}
-      <Portfolio {...{ account, active, now, commit, privateMode }} onSymbol={props.onSymbol} />
+      <Portfolio
+        {...{ account, active, now, commit, privateMode, funding, openFunds }}
+        onSymbol={props.onSymbol}
+        onChart={focusTicket}
+      />
       <History account={account} />
+      {adjusting && (
+        <FundsDialog
+          key={account.startingBalance ?? startingCash}
+          account={account}
+          commit={commit}
+          dismiss={() => setAdjusting(false)}
+        />
+      )}
     </div>
+  );
+}
+
+function FundsDialog({
+  account,
+  commit,
+  dismiss,
+}: {
+  account: Account;
+  commit: Submit;
+  dismiss: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const current = account.startingBalance ?? startingCash;
+  const [draft, setDraft] = useState(String(current));
+  const [stale, setStale] = useState(false);
+  const value = /^\d+(?:\.\d{1,2})?$/.test(draft.trim()) ? Number(draft) : NaN;
+  const minimum = minimumStartingBalance(account);
+  const next = adjustFunds(account, value);
+  const net = realizedProfit(account);
+  useEffect(() => {
+    const dialog = ref.current!;
+    const old = document.body.style.overflow;
+    dialog.showModal();
+    document.body.style.overflow = "hidden";
+    return () => {
+      dialog.close();
+      document.body.style.overflow = old;
+    };
+  }, []);
+  const issue = next
+    ? ""
+    : minimum > maxStartingBalance
+      ? "Current losses and reserved margin prevent a change. Release margin first."
+      : value < minimum && minimum > 1
+        ? "Enter at least " + cash(minimum) + " USDT to cover losses and reserved margin."
+        : "Enter 1 to " +
+          maxStartingBalance.toLocaleString("en-US") +
+          " USDT, with up to two decimal places.";
+  return (
+    <dialog ref={ref} className="popup" aria-labelledby="fund-title" onCancel={dismiss}>
+      <form
+        className={"popup-content " + s.funds}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!next || next === account) return;
+          if (commit(next, "Demo starting balance updated to " + cash(value) + " USDT.")) dismiss();
+          else setStale(true);
+        }}
+      >
+        <h2 id="fund-title">Adjust demo funds</h2>
+        <p className={s.note}>
+          Change your starting balance and keep your positions, orders, trade history and reviews.
+        </p>
+        <label className={s.field}>
+          Starting balance (USDT)
+          <input
+            inputMode="decimal"
+            autoComplete="off"
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setStale(false);
+            }}
+            onFocus={(e) => e.target.select()}
+            aria-invalid={!next}
+            aria-describedby="fund-hint"
+          />
+        </label>
+        <div className={s.presets} role="group" aria-label="Starting balance presets">
+          {[1000, 5000, startingCash, 50000].map((n) => (
+            <button
+              key={n}
+              type="button"
+              aria-pressed={n === value}
+              disabled={n < minimum}
+              onClick={() => {
+                setDraft(String(n));
+                setStale(false);
+              }}
+            >
+              {n.toLocaleString("en-US")}
+            </button>
+          ))}
+        </div>
+        <p id="fund-hint" role="status" className={s.note + (issue || stale ? " " + s.red : "")}>
+          {issue ||
+            (stale
+              ? "Your account changed. Check the preview and save again."
+              : "Current starting balance " + cash(current) + " USDT")}
+        </p>
+        <div className={s.fundSummary} aria-live="polite">
+          <div className={s.row}>
+            <span>Realized P&amp;L</span>
+            <b className={color(net)}>{signed(net)}</b>
+          </div>
+          <div className={s.row}>
+            <span>New settled balance</span>
+            <b>{next ? cash(next.balance) : "—"}</b>
+          </div>
+          <div className={s.row}>
+            <span>Reserved margin</span>
+            <b>{cash(account.balance - available(account))}</b>
+          </div>
+          <div className={s.row}>
+            <span>Available after change</span>
+            <b>{next ? cash(available(next)) : "—"}</b>
+          </div>
+        </div>
+        <div className={s.actions}>
+          <button type="button" className="control" onClick={dismiss}>
+            Cancel
+          </button>
+          <button type="submit" className={s.button} disabled={!next || next === account}>
+            Save balance
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 
@@ -196,10 +377,7 @@ function PriceFields({ values, change }: { values: Prices; change: (draft: Price
 type Field = keyof Exits;
 type Estimate = { text: string; profit: number };
 type Preview = (field: Field, level: number) => Estimate | null;
-function outcome(
-  basis: Pick<Position, "entry" | "side" | "leverage" | "margin">,
-  level: number,
-): Estimate | null {
+function outcome(basis: ExitBasis, level: number): Estimate | null {
   const result = estimateExit(basis, level);
   if (!result) return null;
   return {
@@ -230,19 +408,25 @@ function Estimates({ prices, preview }: { prices: Exits; preview: Preview }) {
   return (
     <div className={s.estimates} aria-label="Estimated profit and loss">
       {rows}
-      <small>Return on margin at the selected price. Fills can vary.</small>
+      <small>Net return on margin includes fees and recorded funding. Fills can vary.</small>
     </div>
   );
 }
 
 function PaperDesk({
+  target,
+  setTarget,
   chart,
   quote,
   account,
   now,
   commit,
+  openFunds,
 }: {
+  target?: string;
+  setTarget: (id: string) => void;
   chart: Workspace["chart"];
+  openFunds: () => void;
   quote: Quote;
   account: Account;
   now: number;
@@ -251,13 +435,28 @@ function PaperDesk({
   const [prices, setPrices] = useState(emptyLevels);
   const [kind, setKind] = useState<"Market" | "Limit">("Market");
   const [limit, setLimit] = useState("");
-  const [margin, setMargin] = useState("500");
+  const [draftMargin, setMargin] = useState<string>();
+  // Respect edits, and scale only the untouched default for smaller accounts.
+  const margin =
+    draftMargin ??
+    String(Math.min(500, Math.max(1, Math.floor((account.startingBalance ?? startingCash) * 5) / 100)));
   const [leverage, setLeverage] = useState(2);
+  const [rates, setRates] = useState({
+    maker: String(defaultPaperFees.maker),
+    taker: String(defaultPaperFees.taker),
+  });
+  const limitPrice = kind === "Market" ? undefined : Number(limit);
+  const rate = (value: string) => (value.trim() ? Number(value) : NaN);
   const order = (side: Side): Order => ({
     side,
     margin: Number(margin),
     leverage,
-    limit: kind === "Market" ? undefined : Number(limit),
+    limit: limitPrice,
+    ...paperFees(side, limitPrice, quote.price ?? NaN, {
+      maker: rate(rates.maker),
+      taker: rate(rates.taker),
+    }),
+    fundingEnabled: true,
     ...levels(prices),
   });
   const preview: Preview = (field, level) => {
@@ -271,26 +470,41 @@ function PaperDesk({
     }
     return null;
   };
-  const [target, setTarget] = useState("new");
   const tickets = [...account.positions, ...account.pending].filter((t) => t.symbol === quote.symbol);
   const targets: ChartTargets = {
     options: [
       { id: "new", label: "New order", ...levels(prices) },
       ...tickets.map((t) => {
         const pending = "limit" in t;
+        const entry = pending ? t.limit : t.entry;
+        const ref = "#" + t.id.slice(-6);
         const label =
           t.side +
-          (pending ? " limit" : "") +
+          (pending ? " limit" : " open") +
+          " " +
+          ref +
           " · " +
-          price(pending ? t.limit : t.entry) +
+          price(entry) +
           " · " +
           t.leverage +
-          "× · #" +
-          t.id.slice(-6);
-        return { id: t.id, label, takeProfit: t.takeProfit, stopLoss: t.stopLoss };
+          "×";
+        return {
+          id: t.id,
+          label,
+          side: t.side,
+          entry,
+          pending,
+          takeProfit: t.takeProfit,
+          stopLoss: t.stopLoss,
+        };
       }),
     ],
-    selected: tickets.some((t) => t.id === target) ? target : "new",
+    selected:
+      target === undefined
+        ? (tickets[0]?.id ?? "new")
+        : tickets.some((t) => t.id === target)
+          ? target
+          : "new",
     select: setTarget,
     estimate(id, field, level) {
       if (id === "new") return preview(field, level);
@@ -336,7 +550,7 @@ function PaperDesk({
   }
   return (
     <div className={s.desk}>
-      <MarketChart {...chart} paper={account} targets={targets} />
+      <MarketChart {...chart} now={now} paper={account} targets={targets} />
       <OrderForm
         {...{
           quote,
@@ -353,6 +567,9 @@ function PaperDesk({
           setMargin,
           leverage,
           setLeverage,
+          rates,
+          setRates,
+          openFunds,
         }}
         setPrices={(value) => {
           setTarget("new");
@@ -364,7 +581,63 @@ function PaperDesk({
   );
 }
 
+function breakEvenPrice(basis: ExitBasis) {
+  const level = breakEven(basis);
+  return level === null ? "—" : price(level);
+}
+
+function OrderPreview({ orders, last }: { orders: Order[]; last: number }) {
+  if (!orders.length) return null;
+  return (
+    <details className={s.fees}>
+      <summary>Break-even &amp; liquidation</summary>
+      <table className={s.riskTable}>
+        <thead>
+          <tr>
+            <th scope="col">USDT</th>
+            {orders.map((o) => (
+              <th key={o.side} scope="col">
+                {o.side}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Est. entry</th>
+            {orders.map((o) => (
+              <td key={o.side}>{price(expectedEntry(o, last))}</td>
+            ))}
+          </tr>
+          <tr>
+            <th scope="row">Entry fee</th>
+            {orders.map((o) => (
+              <td key={o.side}>{feeText(openingFee(o))}</td>
+            ))}
+          </tr>
+          <tr>
+            <th scope="row">Break-even</th>
+            {orders.map((o) => (
+              <td key={o.side}>{breakEvenPrice({ ...o, entry: expectedEntry(o, last) })}</td>
+            ))}
+          </tr>
+          <tr>
+            <th scope="row">Liquidation</th>
+            {orders.map((o) => (
+              <td key={o.side}>{price(liquidation(o, expectedEntry(o, last)))}</td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+      <p className={s.note}>
+        Includes both trading fees. Actual fills and future funding can move these prices.
+      </p>
+    </details>
+  );
+}
+
 function OrderForm({
+  openFunds,
   kind,
   setKind,
   limit,
@@ -373,6 +646,8 @@ function OrderForm({
   setMargin,
   leverage,
   setLeverage,
+  rates,
+  setRates,
   order,
   preview,
   prices,
@@ -382,6 +657,7 @@ function OrderForm({
   now,
   commit,
 }: {
+  openFunds: () => void;
   kind: "Market" | "Limit";
   setKind: (value: "Market" | "Limit") => void;
   limit: string;
@@ -390,6 +666,8 @@ function OrderForm({
   setMargin: (value: string) => void;
   leverage: number;
   setLeverage: (value: number) => void;
+  rates: { maker: string; taker: string };
+  setRates: (value: { maker: string; taker: string }) => void;
   preview: Preview;
   order: (side: Side) => Order;
   prices: Prices;
@@ -409,11 +687,17 @@ function OrderForm({
   const sellError = orderError(account, quote, now, order("Short"));
   const error = invalidSide === "Long" ? buyError : invalidSide === "Short" ? sellError : null;
 
-  function submit(side: Side) {
+  const { review, warning, cancel } = useTrendWarning(order, now);
+  function submit(side: Side, confirm = false) {
     const time = Date.now();
     const input = order(side);
     const issue = orderError(account, quote, time, input);
-    if (issue) return setInvalidSide(side);
+    if (issue) {
+      cancel();
+      return setInvalidSide(side);
+    }
+    setInvalidSide(null);
+    if (!review(input, time, confirm)) return;
     const next = placeOrder(account, quote, time, input);
     const pending = next.pending.length > account.pending.length;
     const ticket = quote.symbol + "/USDT · " + side;
@@ -433,11 +717,14 @@ function OrderForm({
     <section
       className={s.box + " " + s.ticket}
       aria-label="Order ticket"
-      onChange={() => setInvalidSide(null)}
+      onChange={() => {
+        cancel();
+        setInvalidSide(null);
+      }}
     >
       <div className={s.row}>
         <h3>Place order</h3>
-        <span className={s.badge}>Demo · USDT</span>
+        <span>Paper trading · USDT</span>
       </div>
       <div className={s.segments} role="group" aria-label="Order type">
         {(["Market", "Limit"] as const).map((k) => (
@@ -445,6 +732,7 @@ function OrderForm({
             key={k}
             aria-pressed={kind === k}
             onClick={() => {
+              cancel();
               setKind(k);
               setInvalidSide(null);
             }}
@@ -453,7 +741,7 @@ function OrderForm({
           </button>
         ))}
       </div>
-      <div className={s.row}>
+      <div className={s.row + " " + s.quote}>
         <span>{quote.symbol}/USDT · Last price</span>
         <b>{live ? price(quote.price) : "Waiting for quote"}</b>
       </div>
@@ -465,6 +753,7 @@ function OrderForm({
               className={s.link}
               disabled={!live}
               onClick={() => {
+                cancel();
                 setLimit(String(quote.price));
                 setInvalidSide(null);
               }}
@@ -485,9 +774,18 @@ function OrderForm({
       <div className={s.field}>
         <div className={s.row}>
           <label htmlFor="order-margin">Margin (USDT)</label>
-          <span>
-            Available <b>{cash(free)}</b>
-          </span>
+          <button
+            type="button"
+            className={s.adjust}
+            aria-label={"Adjust demo funds, available " + cash(free) + " USDT"}
+            title="Adjust demo funds"
+            onClick={() => {
+              cancel();
+              openFunds();
+            }}
+          >
+            Available <b>{cash(free)}</b> <Pencil size={13} aria-hidden />
+          </button>
         </div>
         <input
           id="order-margin"
@@ -502,7 +800,7 @@ function OrderForm({
       <div>
         <div className={s.row}>
           <label htmlFor="leverage">Leverage</label>
-          <output htmlFor="leverage" className={s.badge}>
+          <output htmlFor="leverage" className={s.leverage}>
             {leverage}×
           </output>
         </div>
@@ -522,12 +820,50 @@ function OrderForm({
           <span>20×</span>
         </div>
       </div>
+      <FundingPanel symbol={quote.symbol} now={now} />
       <PriceFields values={prices} change={setPrices} />
       <Estimates prices={levels(prices)} preview={preview} />
-      <div className={s.row}>
+      <details className={s.fees}>
+        <summary>
+          Trading fees · {rates.maker || "—"}% maker / {rates.taker || "—"}% taker
+        </summary>
+        <div className={s.actions}>
+          {(["maker", "taker"] as const).map((key) => (
+            <label className={s.field} key={key}>
+              {key === "maker" ? "Maker (%)" : "Taker (%)"}
+              <input
+                type="number"
+                min={0}
+                max={maxPaperFee}
+                step="any"
+                value={rates[key]}
+                onChange={(e) => setRates({ ...rates, [key]: e.target.value })}
+              />
+            </label>
+          ))}
+        </div>
+        <p className={s.note}>
+          Defaults use example Binance USDⓈ-M rates. Resting limits pay maker fees. Immediate fills and
+          exits pay taker fees. Enter 0 to simulate no fees.
+        </p>
+      </details>
+      <div className={s.row + " " + s.total}>
         <span>Position size</span>
         <b>{amount > 0 && Number.isFinite(amount * leverage) ? cash(amount * leverage) : "—"} USDT</b>
       </div>
+      {live && (
+        <OrderPreview
+          last={quote.price}
+          orders={[...(buyError ? [] : [order("Long")]), ...(sellError ? [] : [order("Short")])]}
+        />
+      )}
+      {warning && (
+        <TrendWarning
+          message={warning.message}
+          cancel={cancel}
+          confirm={() => submit(warning.side, true)}
+        />
+      )}
       <div className={s.actions}>
         <button
           className={s.buy}
@@ -554,7 +890,7 @@ function OrderForm({
         <p className={s.note}>
           {hint ??
             (market
-              ? "Fills at the latest price. Each order opens a separate position."
+              ? "Each order opens a new position at the last price."
               : "Buys fill at or below the limit. Sells fill at or above it.")}
         </p>
       )}
@@ -612,24 +948,30 @@ function ExitEditor({
 }
 
 function Portfolio({
+  openFunds,
+  funding,
   account,
   active,
   now,
   commit,
   privateMode,
   onSymbol,
+  onChart,
 }: {
   account: Account;
   active: Map<string, Quote>;
+  openFunds: () => void;
+  funding: FundingData;
   now: number;
   commit: Submit;
   privateMode: boolean;
   onSymbol: (s: string) => void;
+  onChart: (ticket: { symbol: string; id: string }) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const { positions, pending } = account;
-  const net = account.balance - startingCash;
+  const net = realizedProfit(account);
   const rows = positions.map((p) => {
     const quote = active.get(p.symbol) ?? noQuote;
     return { p, quote, result: mark(p, quote, now) };
@@ -658,28 +1000,39 @@ function Portfolio({
             </button>
           </div>
         ) : (
-          <button className={s.link} onClick={() => setConfirm(true)}>
-            Reset account
-          </button>
+          <div className={s.fundTools}>
+            <button className={s.link} onClick={openFunds}>
+              Adjust funds
+            </button>
+            <button className={s.link} onClick={() => setConfirm(true)}>
+              Reset account
+            </button>
+          </div>
         )}
       </div>
       {confirm && (
         <p className={s.note}>
-          Resetting clears all open positions, pending orders, trade history and journal reviews for this
-          account. Once synced, the reset applies on every device.
+          Reset restores 10,000 USDT and erases open positions, pending orders, trade history and journal
+          reviews on synced devices. To keep them, cancel and use Adjust funds.
         </p>
       )}
       <div className={s.stats}>
-        <Stat title="Balance" value={cash(account.balance)} />
+        <Stat title="Starting balance" value={cash(account.startingBalance ?? startingCash)} />
+        <Stat title="Settled balance" value={cash(account.balance)} />
+        <Stat
+          title="Net equity"
+          value={!rows.length ? cash(account.balance) : pnl === null ? "—" : cash(account.balance + pnl)}
+        />
         <Stat title="Available" value={cash(available(account))} />
         <Stat title="Realized P&L" value={signed(net)} tone={net} />
-        <Stat title="Open P&L" value={pnl === null ? "—" : signed(pnl)} tone={pnl ?? 0} />
+        <Stat title="Open net P&L" value={pnl === null ? "—" : signed(pnl)} tone={pnl ?? 0} />
       </div>
       <div className={s.row}>
-        <h3>Open positions ({positions.length})</h3>
-        <span>{positions.length > 0 && "Isolated margin"}</span>
+        <h3>
+          Open positions <span>{positions.length}</span>
+        </h3>
+        {positions.length > 0 && <span>Isolated margin</span>}
       </div>
-      {!rows.length && <p className={s.note}>Your filled orders will appear here.</p>}
       {rows.map(({ p, quote, result }) => (
         <article key={p.id} className={s.trade} aria-label={p.symbol + " " + p.side + " position"}>
           <div className={s.row}>
@@ -691,8 +1044,12 @@ function Portfolio({
             </span>
             <span>
               {stamp(p.opened)} UTC · #{p.id.slice(-6)}
+              {p.entryLiquidity && " · " + p.entryLiquidity + " " + p.feePct + "%"}
             </span>
             <div className={s.actions}>
+              <button className={s.link} onClick={() => onChart(p)}>
+                On chart
+              </button>
               <button
                 className={s.link}
                 onClick={() => setEditing(editing === p.id ? null : p.id)}
@@ -717,19 +1074,35 @@ function Portfolio({
             <Stat title="Entry" value={price(p.entry)} />
             <Stat title="Last price" value={result ? price(result.exit) : "Waiting"} />
             <Stat title="Margin" value={cash(p.margin)} />
-            <Stat
-              title="Liquidation"
-              value={price(p.entry * (1 + (p.side === "Long" ? -1 : 1) / p.leverage))}
-            />
+            <Stat title="Liquidation" value={price(liquidation(p, p.entry))} />
             <Stat title="Take profit" value={p.takeProfit ? price(p.takeProfit) : "—"} />
             <Stat title="Stop loss" value={p.stopLoss ? price(p.stopLoss) : "—"} />
             <Stat
-              title="Return"
+              title="Net ROI"
               value={result ? pct(result.profit / p.margin) : "—"}
               tone={result?.profit}
             />
-            <Stat title="P&L" value={result ? signed(result.profit) : "—"} tone={result?.profit} />
+            <Stat title="Net P&L" value={result ? signed(result.profit) : "—"} tone={result?.profit} />
           </div>
+          {(p.entryFee !== undefined || p.fundingEnabled) && (
+            <div className={s.costs}>
+              <span>Break-even {breakEvenPrice(p)} USDT</span>
+              {p.entryFee !== undefined && <span>Entry fee {feeText(p.entryFee)} USDT</span>}
+              {result && <span>Est. exit fee {feeText(result.exitFee)} USDT</span>}
+              {p.fundingEnabled && (
+                <span>
+                  Funding{" "}
+                  {p.fundingPaid === undefined ? "—" : feeText(Math.abs(p.fundingPaid)) + " USDT"}
+                  {p.fundingPaid ? (p.fundingPaid < 0 ? " credited" : " paid") : ""}
+                  {p.fundingIncomplete
+                    ? " · incomplete"
+                    : !knownFunding(funding, p.symbol, now)
+                      ? " · unverified"
+                      : ""}
+                </span>
+              )}
+            </div>
+          )}
           {editing === p.id && (
             <ExitEditor
               key={[p.id, p.takeProfit, p.stopLoss].join("-")}
@@ -741,9 +1114,10 @@ function Portfolio({
         </article>
       ))}
       <div className={s.row}>
-        <h3>Pending orders ({pending.length})</h3>
+        <h3>
+          Pending orders <span>{pending.length}</span>
+        </h3>
       </div>
-      {!pending.length && <p className={s.note}>No limits waiting to fill.</p>}
       {pending.map((p) => (
         <article key={p.id} className={s.trade} aria-label={p.symbol + " " + p.side + " limit order"}>
           <div className={s.row}>
@@ -755,7 +1129,11 @@ function Portfolio({
             </span>
             <span>
               {stamp(p.placed)} UTC · #{p.id.slice(-6)}
+              {p.entryLiquidity && " · " + p.entryLiquidity + " " + p.feePct + "%"}
             </span>
+            <button className={s.link} onClick={() => onChart(p)}>
+              On chart
+            </button>
             <button
               className={s.outline}
               onClick={() =>
@@ -776,13 +1154,13 @@ function Portfolio({
           </div>
         </article>
       ))}
-      <p className={s.note}>
+      <p className={s.disclaimer}>
         {privateMode
           ? "Browser storage unavailable. Wait for cloud sync before leaving. "
-          : "Changes are saved locally and synced when connected. "}
+          : "Changes sync when connected. "}
         Orders run only while signed in with the app open. Exits use the next qualifying quote and can
-        skip a price. Losses are capped at each position’s margin. Fees, funding and slippage are
-        excluded.
+        skip a price. Isolated margin covers fees and funding. Net equity includes estimated closing
+        fees. Losses are capped at each position’s margin. Slippage is excluded.
       </p>
     </section>
   );
@@ -791,21 +1169,32 @@ const History = memo(function History({ account }: { account: Account }) {
   return (
     <section className={s.box}>
       <div className={s.row}>
-        <h3>Trade history · Last 100 closes</h3>
+        <h3>
+          Trade history <span>Last 100 closes</span>
+        </h3>
         <Link className="link" href="/journal">
           Open trade journal →
         </Link>
       </div>
       {account.history.length ? (
-        <div className={s.scroll}>
+        <div className={s.scroll} role="region" aria-label="Trade history" tabIndex={0}>
           <table>
             <thead>
               <tr>
-                {["Closed (UTC)", "Market", "Side", "Margin", "Entry", "Exit", "Reason", "P&L"].map(
-                  (t) => (
-                    <th key={t}>{t}</th>
-                  ),
-                )}
+                {[
+                  "Closed (UTC)",
+                  "Market",
+                  "Side",
+                  "Margin",
+                  "Entry",
+                  "Exit",
+                  "Reason",
+                  "Fees",
+                  "ROI",
+                  "Net P&L",
+                ].map((t) => (
+                  <th key={t}>{t}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -820,6 +1209,12 @@ const History = memo(function History({ account }: { account: Account }) {
                   <td>{price(t.entry)}</td>
                   <td>{price(t.exit)}</td>
                   <td>{t.reason ?? (t.liquidated ? "Liquidation" : "Manual")}</td>
+                  <td>
+                    {t.entryFee !== undefined && t.exitFee !== undefined
+                      ? feeText(t.entryFee + t.exitFee)
+                      : "—"}
+                  </td>
+                  <td className={color(t.profit)}>{pct(t.profit / t.margin)}</td>
                   <td className={color(t.profit)}>{signed(t.profit)}</td>
                 </tr>
               ))}
@@ -827,7 +1222,7 @@ const History = memo(function History({ account }: { account: Account }) {
           </table>
         </div>
       ) : (
-        <p className={s.note}>Closed demo trades will appear here.</p>
+        <p className={s.note}>No closed trades yet.</p>
       )}
     </section>
   );

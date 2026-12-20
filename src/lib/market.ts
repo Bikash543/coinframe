@@ -7,6 +7,7 @@ export type Candle = {
   low: number;
   close: number;
   volume: number; // base units
+  closed?: boolean; // Exchange snapshots can include provisional bars. Archives omit this field.
 };
 
 export type Ticker = {

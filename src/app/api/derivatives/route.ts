@@ -4,7 +4,8 @@ import {
   parseFundingHistory,
   type DerivativesSnapshot,
 } from "@/lib/derivatives";
-import { SYMBOLS } from "@/lib/market";
+import { SYMBOLS, TRACKED } from "@/lib/market";
+import { derivativeOverview, maxBiasAge } from "@/lib/derivativeBias";
 import { matchContract } from "@/lib/signalSources";
 
 const base = "https://api.gateio.ws/api/v4/futures/usdt/";
@@ -66,8 +67,45 @@ const getHistory = shared(300_000, async (contract) => {
   return history?.length ? history : null;
 });
 
+// Share one sample across viewers and all three windows. Reuse any single-coin
+// request already running, and allow a slow contract to drop out of this sample.
+const getOverview = shared(30_000, async () => {
+  const data: { symbol: string; points: DerivativesSnapshot["points"] }[] = [];
+  const deadline = AbortSignal.timeout(12500);
+  let cursor = 0;
+  async function collect() {
+    while (cursor < TRACKED.length && !deadline.aborted) {
+      const symbol = TRACKED[cursor++];
+      const contract = await matchContract(symbol).catch(() => null);
+      if (!contract || deadline.aborted) continue;
+      const points = await getStats(contract);
+      if (points?.length && !deadline.aborted) data.push({ symbol, points });
+    }
+  }
+  await Promise.race([
+    Promise.all(Array.from({ length: 6 }, collect)),
+    new Promise<void>((done) => deadline.addEventListener("abort", () => done(), { once: true })),
+  ]);
+  if (!data.length) return null;
+  return derivativeOverview(data, TRACKED, Date.now());
+});
+
 export async function GET(request: Request) {
-  const symbol = (new URL(request.url).searchParams.get("symbol") ?? "BTC").toUpperCase();
+  const params = new URL(request.url).searchParams;
+  if (params.get("view") === "overall") {
+    const overview = await getOverview("core");
+    if (!overview)
+      return Response.json(
+        { error: "No recent derivatives data." },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    const now = Date.now();
+    const windows = overview.windows.map((w) =>
+      now - w.through <= maxBiasAge ? w : { ...w, stats: null },
+    );
+    return Response.json({ ...overview, windows }, { headers: { "Cache-Control": "no-store" } });
+  }
+  const symbol = (params.get("symbol") ?? "BTC").toUpperCase();
   if (!SYMBOLS.includes(symbol)) {
     return Response.json({ error: "Unknown market symbol" }, { status: 400 });
   }
@@ -80,15 +118,24 @@ export async function GET(request: Request) {
     fundingHistory: [],
   };
   if (contract) {
+    const quoteOnly = params.get("view") === "funding";
     const [funding, points, history] = await Promise.all([
       getFunding(contract),
-      getStats(contract),
-      getHistory(contract),
+      quoteOnly ? null : getStats(contract),
+      quoteOnly ? null : getHistory(contract),
     ]);
     const now = Date.now();
     // Never carry a cached estimate past settlement or show stale minutes as live.
     if (funding && funding.next > now && now - funding.asOf <= 60_000) snapshot.funding = funding;
-    if (points?.length && now - points[points.length - 1].time <= 300_000) snapshot.points = points;
+    if (points?.length && now - points[points.length - 1].time <= 300_000)
+      snapshot.points = points.map(({ time, longs, shorts, ratio, topRatio, oi }) => ({
+        time,
+        longs,
+        shorts,
+        ratio,
+        topRatio,
+        oi,
+      }));
     snapshot.fundingHistory = history ?? [];
   }
   return Response.json(snapshot, { headers: { "Cache-Control": "no-store" } });
