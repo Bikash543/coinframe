@@ -229,6 +229,23 @@
   .shell .topbar {
     height: 56px;
     gap: 6px;
+    margin-bottom: var(--quick-links, 0px);
+  }
+  /* The host's bottom-right badge intercepts taps on Trade and More.
+     Keep quick access below the sticky toolbar and let the footer scroll clear. */
+  :root:has(body > #nl-badge-frame) {
+    --quick-links: 52px;
+    --bar: calc(56px + var(--quick-links));
+    --dock: max(64px, env(safe-area-inset-bottom));
+  }
+  :root:has(body > #nl-badge-frame) .mobile-dock {
+    top: 56px;
+    bottom: auto;
+    height: var(--quick-links);
+    padding-bottom: 0;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
   }
   .shell .toolbar-end {
     gap: 8px;
