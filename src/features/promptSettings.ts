@@ -1,3 +1,5 @@
+import { maxLeverage, validLeverage } from "./simulationLimits.mjs";
+
 const names = {
   balance: "Starting balance",
   leverage: "Leverage",
@@ -26,7 +28,7 @@ function setting(clause: string): Setting | undefined {
   const text = clause
     .trim()
     .replace(/^(?:[-+*•]|\d+[.)])\s+/, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/(?<!\w)\*\*([^*]+)\*\*(?!\w)/g, "$1")
     .replace(/\s+/g, " ")
     .replace(
       /^(?:a |an )?(stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee|slippage) (?:of |at )?/i,
@@ -49,7 +51,7 @@ function setting(clause: string): Setting | undefined {
   }
 
   const amount = text.match(
-    /^(?:([a-z ]+) )?\$? ?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?: USDT?)?(?: ([a-z ]+))?$/i,
+    /^(?:([a-z ]+) )?\$? ?([1-9]\d{0,2}(?:,\d{3})+|\d+)(\.\d+)?(?: USDT?)?(?: ([a-z ]+))?$/i,
   );
   if (amount && !!amount[1] !== !!amount[4] && balance.test(amount[1] ?? amount[4])) {
     return ["balance", amount[2].replaceAll(",", "") + (amount[3] ?? "")];
@@ -57,7 +59,11 @@ function setting(clause: string): Setting | undefined {
 
   const leverage =
     text.match(/^leverage (\d+(?:\.\d+)?) ?[x×]?$/i) ?? text.match(/^(\d+(?:\.\d+)?) ?[x×] leverage$/i);
-  if (leverage) return ["leverage", leverage[1]];
+  if (leverage) {
+    if (!validLeverage(Number(leverage[1])) || /\.\d*[1-9]/.test(leverage[1]))
+      throw Error("Use whole-number leverage from 1× to " + maxLeverage + "×.");
+    return ["leverage", leverage[1]];
+  }
 
   const slippage = text
     .replace(/^(\d+) ?(bps?|basis points?) slippage$/i, "slippage $1 $2")
@@ -95,7 +101,7 @@ export function extractSettings(text: string): { rules: string; settings: Settin
   // Split only when a complete, labeled setting follows. Keep ordinary
   // AND conditions and conditional risk instructions in the original text.
   const separated = text.replace(
-    /\s+(?:with|and)\s+((?:an? )?(?:stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee|slippage) (?:of |at )?(?:\d+(?:\.\d+)?|\.\d+) ?(?:%|x|×|R|bps?|basis points?))(?=\s*(?:$|[,;.\n]|and\b))/gi,
+    /,?\s+(?:with|and)\s+((?:an? )?(?:stop[ -]?loss|take[ -]?profit|sl|tp|risk|leverage|fee|slippage) (?:of |at )?(?:\d+(?:\.\d+)?|\.\d+) ?(?:%|x|×|R|bps?|basis points?)(?: per (?:trade|side))?)(?=\s*(?:$|[,;.\n]|and\b))/gi,
     (original, clause) => (setting(clause) ? ", " + clause : original),
   );
   const parts = separated.split(/(\r\n?|\n|;|(?<!\d),|,(?!\d)|(?<!^[ \t]*\d+)\.(?!\d))/m);

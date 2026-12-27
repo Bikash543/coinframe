@@ -18,7 +18,7 @@
   position: sticky;
   top: 34px;
   display: grid;
-  gap: 14px;
+  gap: 6px;
   padding-right: 24px;
   border-right: 1px solid var(--line);
   color: var(--body);
@@ -26,9 +26,15 @@
   line-height: 1.45;
 }
 .content nav strong {
-  margin-bottom: 4px;
+  margin-bottom: 8px;
   color: var(--ink);
   font-weight: 620;
+}
+.content nav a {
+  padding-block: 4px;
+}
+.content a {
+  scroll-margin-block: 8px;
 }
 .content h1,
 .content h2 {
@@ -53,6 +59,10 @@
   font-size: clamp(21px, 2vw, 24px);
   letter-spacing: -0.028em;
 }
+.content h2:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 4px;
+}
 .content p {
   line-height: 1.75;
   color: var(--body);
@@ -62,10 +72,15 @@
   margin-top: 12px;
 }
 .content p a,
-.content nav a:hover {
+.content nav a:is(:hover, :focus-visible) {
   color: var(--blue);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+@media (max-height: 300px) {
+  .content nav {
+    position: static;
+  }
 }
 @media (max-width: 850px) {
   .content {
@@ -78,11 +93,12 @@
     grid-area: auto;
     margin-top: 24px;
     border: none;
-    padding: 18px 0;
+    padding: 14px 0;
     border-block: 1px solid var(--line);
-    gap: 12px;
+    gap: 2px;
   }
   .content nav a {
+    padding-block: 8px;
     color: var(--blue);
   }
 }

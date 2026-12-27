@@ -8,13 +8,16 @@ export type Tile = Rectangle & { symbol: string };
 export function isFreshQuote(t: Ticker | undefined, now: number): t is Ticker {
   return (
     !!t &&
-    !!t.symbol &&
+    typeof t.symbol === "string" &&
+    /^[A-Z0-9]+$/.test(t.symbol) &&
     Number.isFinite(now) &&
     now > 0 &&
-    Number.isFinite(t.asOf) &&
+    Number.isSafeInteger(t.asOf) &&
     t.asOf > 0 &&
     t.asOf <= now + 5000 &&
     now - t.asOf <= 90_000 &&
+    (t.statsAsOf === undefined ||
+      (Number.isSafeInteger(t.statsAsOf) && t.statsAsOf > 0 && t.statsAsOf <= t.asOf && now-t.statsAsOf<=90_000)) &&
     Number.isFinite(t.price) &&
     t.price > 0 &&
     Number.isFinite(t.change) &&
@@ -41,13 +44,10 @@ export function heatmapRows(
   stars: string[],
   sizing: Sizing,
 ) {
-  const watched = new Set(stars);
-  const rows = freshQuotes(tickers, now).filter(
-    (row) => scope !== "Watchlist" || watched.has(row.symbol),
-  );
+  const watched = scope === "Watchlist" ? new Set(stars) : null;
   const limit = scope === "Top 30" ? 30 : scope === "Top 100" ? 100 : Infinity;
-  return rows
-    .filter((row) => row.volume > 0 || sizing === "Equal")
+  return freshQuotes(tickers, now)
+    .filter((row) => (!watched || watched.has(row.symbol)) && (row.volume > 0 || sizing === "Equal"))
     .sort((a, b) => b.volume - a.volume || a.symbol.localeCompare(b.symbol))
     .slice(0, limit);
 }
@@ -75,17 +75,42 @@ export function heatBand(change: number) {
   return change === 0 ? 0 : Math.sign(change) * (n >= 5 ? 3 : n >= 2 ? 2 : 1);
 }
 
-// Freeze the split directions and the market assigned to each leaf until the
-// membership or viewport changes. Only the boundaries move on volume updates.
+// Freeze market order across live rank changes. Only volume weighting needs
+// to retain the individual split directions between updates.
 type Branch = { symbol: string } | { horizontal: boolean; left: Branch; right: Branch };
+type Layout = Branch | { symbols: string[] };
 
-export function partition(rows: Ticker[], sizing: Sizing, width: number, height: number): Branch | null {
-  if (!rows.length || width <= 0 || height <= 0) return null;
+function validSize(width: number, height: number) {
+  return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0;
+}
+
+function volumeWeights(rows: Ticker[]) {
+  const weights = new Map<string, number>();
+  let largest = 0;
+  for (const { symbol, volume } of rows) {
+    if (!Number.isFinite(volume) || volume <= 0) continue;
+    weights.set(symbol, volume);
+    largest = Math.max(largest, volume);
+  }
+  // Finite volumes can still overflow their sum. Scale only when necessary.
+  if (largest >= Number.MAX_VALUE / weights.size) {
+    for (const [symbol, value] of weights) weights.set(symbol, value / largest);
+  }
+  return weights;
+}
+
+export function partition(rows: Ticker[], sizing: Sizing, width: number, height: number): Layout | null {
+  if (!rows.length || !validSize(width, height)) return null;
+  if (sizing === "Equal") return { symbols: rows.map((row) => row.symbol) };
+
+  const weights = volumeWeights(rows);
+  if (!weights.size) return null;
+  const symbols = Array.from(weights.keys());
   const prefix = [0];
-  for (const row of rows) prefix.push(prefix.at(-1)! + (sizing === "Volume" ? row.volume : 1));
+  for (const weight of weights.values()) prefix.push(prefix.at(-1)! + weight);
 
   function split(start: number, end: number, w: number, h: number): Branch {
-    if (end - start === 1) return { symbol: rows[start].symbol };
+    if (end - start === 1) return { symbol: symbols[start] };
     const total = prefix[end] - prefix[start];
     const midpoint = prefix[start] + total / 2;
     // The nearest cumulative weight to one half gives two balanced rectangles.
@@ -102,18 +127,56 @@ export function partition(rows: Ticker[], sizing: Sizing, width: number, height:
       right: split(i, end, horizontal ? w - leftW : w, horizontal ? h : h - leftH),
     };
   }
-  return split(0, rows.length, width, height);
+  return split(0, symbols.length, width, height);
+}
+
+// Aim for the 44 x 35 space a short symbol and signed percentage need.
+// Columns with one extra market get proportionally more width so every
+// market has the same area, even when the count does not divide evenly.
+function equalTiles(symbols: string[], width: number, height: number) {
+  const n = symbols.length;
+  const ideal = Math.sqrt(((width / height) * n * 35) / 44);
+  const columns = Math.min(n, Math.max(1, Math.round(ideal)));
+  const tiles: Tile[] = [];
+  let start = 0,
+    x = 0;
+  for (let col = 1; col <= columns; col++) {
+    const end = Math.round((col * n) / columns);
+    const right = (end / n) * width;
+    let y = 0;
+    for (let i = start; i < end; i++) {
+      const bottom = ((i + 1 - start) / (end - start)) * height;
+      tiles.push({ symbol: symbols[i], x, y, w: right - x, h: bottom - y });
+      y = bottom;
+    }
+    x = right;
+    start = end;
+  }
+  return tiles;
 }
 
 export function marketTiles(
-  tree: Branch | null,
+  tree: Layout | null,
   rows: Ticker[],
   sizing: Sizing,
   width: number,
   height: number,
 ) {
-  if (!tree || width <= 0 || height <= 0) return [];
-  const sizes = new Map(rows.map((r) => [r.symbol, sizing === "Volume" ? r.volume : 1]));
+  if (!tree || !validSize(width, height)) return [];
+  const layoutSizing = "symbols" in tree ? "Equal" : "Volume";
+  if (layoutSizing !== sizing) {
+    tree = partition(rows, sizing, width, height);
+    if (!tree) return [];
+  }
+  if ("symbols" in tree) {
+    const members = new Set(rows.map((row) => row.symbol));
+    return equalTiles(
+      tree.symbols.filter((symbol) => members.has(symbol)),
+      width,
+      height,
+    );
+  }
+  const sizes = volumeWeights(rows);
   const sums = new Map<Branch, number>();
   function weigh(branch: Branch): number {
     const weight =

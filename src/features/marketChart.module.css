@@ -1,0 +1,77 @@
+.controls {
+  container-type: inline-size;
+}
+.controls :global(.pair-row),
+.controls :global(.chart-actions) {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.controls :global(.pair-picker) {
+  min-height: 32px;
+  border-radius: 5px;
+}
+.controls :global(.pair-picker) strong {
+  overflow-wrap: anywhere;
+}
+.controls :global(.icon-button) {
+  width: 32px;
+  height: 32px;
+}
+.controls :global(.intervals) button {
+  min-width: 32px;
+  height: 32px;
+}
+.controls :global(.intervals) button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px var(--blue);
+}
+.quote,
+.change {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.quote {
+  flex-wrap: wrap;
+}
+.quote :global(.chart-price) {
+  display: inline;
+  margin-left: 0;
+  color: var(--ink);
+}
+.change {
+  font-size: 11px;
+  color: var(--muted);
+}
+.change :global(.badge.positive) {
+  color: var(--green);
+}
+.change :global(.badge.negative) {
+  color: var(--red);
+}
+@container (max-width: 655px) {
+  .controls :global(.pair-row:has(.fav)),
+  .controls :global(.chart-actions:has(.intervals)) {
+    width: 100%;
+  }
+  .controls :global(.chart-actions .divider),
+  .quote {
+    margin-left: auto;
+  }
+}
+@container (max-width: 360px) {
+  .controls :global(.intervals) {
+    flex: 1;
+    gap: 1px;
+  }
+  .controls :global(.intervals) button {
+    flex: 1;
+    min-width: 0;
+    padding-inline: 3px;
+  }
+  .controls :global(.chart-actions .divider) {
+    display: none;
+  }
+}

@@ -72,52 +72,87 @@ export function averageFlow(shares: number[], threshold: number) {
 
 type Totals = { buys: number; sells: number; buyCount: number; sellCount: number };
 
+const whaleLimit = 100;
+const maxDate = 8_640_000_000_000_000;
+
 export function whaleSample(trades: Trade[], minimum: number, now: number, core?: ReadonlySet<string>) {
   const sample: Trade[] = [];
-  const ids = new Set<string>();
-  if (!Number.isFinite(now) || now <= 0 || !Number.isFinite(minimum) || minimum < 0) {
+  if (!Number.isSafeInteger(now) || now <= 0 || now > maxDate || !Number.isFinite(minimum) || minimum < 0)
     return sample;
-  }
+
+  const oldest = now - 15 * minute;
+  const newest = Math.min(now + 5000, maxDate);
+  let ordered = true;
+  let previous = newest;
   for (const t of trades) {
-    if (core && !core.has(t.symbol)) continue;
+    if (core ? !core.has(t.symbol) : typeof t.symbol !== "string" || !t.symbol.trim()) continue;
     if (
-      !Number.isFinite(t.time) ||
+      !Number.isSafeInteger(t.time) ||
       t.time <= 0 ||
-      t.time > now + 5000 ||
-      now - t.time > 15 * minute ||
+      t.time > newest ||
+      t.time < oldest ||
       !Number.isFinite(t.price) ||
       !Number.isFinite(t.qty) ||
       t.price <= 0 ||
       t.qty <= 0 ||
-      (t.side !== "buy" && t.side !== "sell") ||
-      (typeof t.id === "string" ? !t.id.trim() : !Number.isSafeInteger(t.id))
+      (t.side !== "buy" && t.side !== "sell")
     )
       continue;
     const amount = t.price * t.qty;
     if (!Number.isFinite(amount) || amount <= 0 || amount < minimum) continue;
-    const key = t.symbol + ":" + t.id;
-    if (ids.has(key)) continue;
-    ids.add(key);
+    if (t.time > previous) ordered = false;
+    previous = t.time;
     sample.push(t);
   }
-  return sample.sort((a, b) => b.time - a.time);
+
+  // The live tape is already newest first. Sort overlapping batches before taking each pair's quota.
+  if (!ordered) sample.sort((a, b) => b.time - a.time);
+  const seen = new Map<string, Set<string>>();
+  let kept = 0;
+  for (const trade of sample) {
+    if (typeof trade.id !== "string" && !Number.isSafeInteger(trade.id)) continue;
+    const id = String(trade.id).trim();
+    if (!id) continue;
+    let ids = seen.get(trade.symbol);
+    if (!ids) {
+      ids = new Set<string>();
+      seen.set(trade.symbol, ids);
+    }
+    if (ids.size >= whaleLimit || ids.has(id)) continue;
+    ids.add(id);
+    sample[kept++] = trade;
+  }
+  sample.length = kept;
+  return sample;
 }
 
-function whaleTotals(sample: Trade[]) {
+function whaleTotals(sample: Trade[], now: number) {
   const markets = new Map<string, Totals>();
   const totals: Totals = { buys: 0, sells: 0, buyCount: 0, sellCount: 0 };
+  let latest = 0;
   for (const t of sample) {
     const amount = t.price * t.qty;
-    const market = markets.get(t.symbol) ?? { buys: 0, sells: 0, buyCount: 0, sellCount: 0 };
-    const value = t.side === "buy" ? "buys" : "sells";
-    const count = t.side === "buy" ? "buyCount" : "sellCount";
-    market[value] += amount;
-    market[count]++;
-    totals[value] += amount;
-    totals[count]++;
-    markets.set(t.symbol, market);
+    let market = markets.get(t.symbol);
+    if (!market) {
+      market = { buys: 0, sells: 0, buyCount: 0, sellCount: 0 };
+      markets.set(t.symbol, market);
+    }
+    if (t.side === "buy") {
+      market.buys += amount;
+      market.buyCount++;
+      totals.buys += amount;
+      totals.buyCount++;
+    } else {
+      market.sells += amount;
+      market.sellCount++;
+      totals.sells += amount;
+      totals.sellCount++;
+    }
+    latest = Math.max(latest, t.time);
   }
-  return { markets, totals };
+  const count = totals.buyCount + totals.sellCount;
+  const ready = count >= 5 && latest >= now - 90_000 && latest <= now + 5000;
+  return { markets, totals, count, ready };
 }
 
 function buyShare({ buys, sells }: Totals) {
@@ -129,18 +164,16 @@ export function whaleAverage(trades: Trade[], core: ReadonlySet<string>, minimum
 }
 
 export function summarizeWhales(sample: Trade[], now: number) {
-  const { markets, totals } = whaleTotals(sample);
-  const count = totals.buyCount + totals.sellCount;
+  const { markets, totals, count, ready } = whaleTotals(sample, now);
   const average = averageFlow(Array.from(markets.values(), buyShare), 60);
-  const bias: Bias = count < 5 || now - sample[0].time > 90_000 ? "Insufficient data" : average.bias;
+  const bias: Bias = ready ? average.bias : "Insufficient data";
   return { ...average, bias, ...totals, count };
 }
 
 // A single market's share is weighted by executed value, including both sides.
 export function whaleFlow(trades: Trade[], minimum: number, now: number) {
-  const { totals } = whaleTotals(whaleSample(trades, minimum, now));
-  const count = totals.buyCount + totals.sellCount;
+  const { totals, count, ready } = whaleTotals(whaleSample(trades, minimum, now), now);
   const share = count ? buyShare(totals) : null;
-  const bias: Bias = count < 5 || share === null ? "Insufficient data" : flowBias(share, 60);
+  const bias: Bias = ready && share !== null ? flowBias(share, 60) : "Insufficient data";
   return { ...totals, count, share, bias };
 }

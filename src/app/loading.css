@@ -1,0 +1,116 @@
+/* Keep the shell in place. None of the animations gate content rendering. */
+.feed-splash {
+  display:grid;
+  place-items:center;
+  min-height:100svh;
+}
+.feed-loading {
+  color:var(--muted);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:10px;
+  font-size:13px;
+  font-weight:500;
+}
+.feed-bars {
+  height:21px;
+  width:26px;
+  align-items:center;
+  display:inline-flex;
+  gap:3px;
+  color:var(--blue);
+}
+.feed-bars i {
+  flex:1;
+  background:currentColor;
+  height:38%;
+  border-radius:5px;
+}
+.feed-bars i:nth-child(2), .feed-bars i:nth-child(4) {height:72%}
+.feed-bars i:nth-child(3) { height:100% }
+.feed-preview {
+  padding:clamp(16px,2.1vw,30px);
+  overflow:hidden;
+  min-height:260px;
+}
+.feed-preview > div {
+  display:grid;
+  grid-template-columns:1.3fr 1fr 1fr 0.65fr;
+  gap:clamp(12px,4vw,78px);
+  padding-block:20px;
+  align-items:center;
+  border-bottom:1px solid var(--line);
+}
+.feed-preview > div:first-of-type {
+  display:flex;
+  justify-content:space-between;
+  padding-top:0;
+}
+.feed-preview > div:last-of-type {border:0}
+.feed-preview > div:first-of-type i:first-child {height:19px;max-width:160px}
+.feed-preview i,.price-placeholder {
+  display:inline-block;
+  position:relative;
+  overflow:hidden;
+  background:color-mix(in srgb,var(--muted) 14%,transparent);
+  height:12px;
+  width:100%;
+  border-radius:4px;
+}
+.feed-preview i:nth-child(2) {max-width:76px}
+.feed-preview i:first-child {max-width:125px}
+.price-placeholder {width:min(108px,82%);height:16px;vertical-align:middle}
+.quote-source, .quote-venue {
+  font-size:11px;
+  font-weight:530;
+  letter-spacing:0;
+  color:var(--blue);
+}
+.quote-source {display:block;line-height:1.3}
+.topbar[data-loading]::after,.fetch-progress::after {
+  content:"";
+  position:absolute;
+  height:2px;
+  pointer-events:none;
+  inset:auto 0 -1px;
+  background:linear-gradient(90deg,transparent,var(--blue),transparent) no-repeat;
+  background-size:32% 100%;
+  background-position:50% 0;
+}
+.fetch-progress {position:relative}
+@media (prefers-reduced-motion:no-preference) {
+  .feed-bars i {
+    transform-origin:center;
+    animation:feed-equalize 1.1s ease-in-out infinite both;
+  }
+  .feed-bars i:nth-child(2) {animation-delay:.09s}
+  .feed-bars i:nth-child(3) {animation-delay:.18s}
+  .feed-bars i:nth-child(4) {animation-delay:.27s}
+  .feed-bars i:nth-child(5) {animation-delay:.36s}
+  @keyframes feed-equalize {
+    0%,100% {transform:scaleY(.45);opacity:.52}
+    45% {transform:scaleY(1);opacity:1}
+  }
+  .price-placeholder::before,.feed-preview i::before {
+    content:"";
+    position:absolute;
+    inset:0;
+    background:linear-gradient(105deg,transparent 15%,color-mix(in srgb,var(--blue) 14%, transparent),transparent 85%);
+    animation:feed-sweep 1.65s ease-in-out infinite;
+  }
+  @keyframes feed-sweep {from{transform:translateX(-100%)} to{transform:translateX(100%)}}
+  .topbar[data-loading]::after,.fetch-progress::after {
+    animation:feed-travel 1.65s ease-in-out infinite;
+  }
+  @keyframes feed-travel {from{background-position:-50% 0} to{background-position:150% 0}}
+  .chart-canvas,.feed-reveal,.page-title > h1 {
+    animation:feed-ready .26s cubic-bezier(.21,.77,.35,1) both;
+  }
+  @keyframes feed-ready {from {opacity:.68;transform:translateY(2px)} to {opacity:1;transform:none}}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .popup[open] > .popup-content {animation: enter-popup .15s ease-out both}
+  @keyframes enter-popup {from {opacity:0;transform:translateY(5px)} to{opacity:1;transform:none}}
+}

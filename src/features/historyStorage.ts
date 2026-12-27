@@ -4,14 +4,14 @@ import type { Archive } from "./testWindow";
 export class HistoryError extends Error {}
 
 // Warm up indicators with at most 2,500 prior bars, matching the backtest engine.
-export function historyMonths(range: Archive, start: number, end: number, minutes: number) {
+export function historyMonths(range: Archive, start: number, end: number, minutes: number, prior=2500) {
   const available = Date.parse(range.start + "T00:00:00Z") / 1000;
   const last = Date.parse(range.end + "T00:00:00Z") / 1000 + 86400;
   if (
-    ![start, end, available, last].every(Number.isSafeInteger) || start >= end ||
+    ![start,end,available,last,prior].every(Number.isSafeInteger) || prior<0 || prior>2500 || start >= end ||
     start < available || end > last || ![5, 15, 60, 240, 1440].includes(minutes)
   ) throw new HistoryError("Choose a supported interval and dates within the archive.");
-  const first = Math.max(available, start - 2500 * minutes * 60);
+  const first = Math.max(available, start - prior * minutes * 60);
   const date = new Date(first * 1000);
   date.setUTCDate(1);
   date.setUTCHours(0, 0, 0, 0);

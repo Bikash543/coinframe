@@ -13,8 +13,41 @@ export type PressureRow = {
 
 const latestCount = 20;
 const sampleCount = 100;
+const maxDate = 8_640_000_000_000_000;
 
-function sample(group: Trade[]): PressureRow {
+type MarketSample = { fills: Trade[]; byId: Map<string, Trade> };
+
+function fillId(id: unknown) {
+  return typeof id === "string" ? id.trim() : Number.isSafeInteger(id) ? String(id) : "";
+}
+
+// The live tape arrives newest first. Only overlapping batches need insertion
+// into the middle of a sample. Keep the first valid copy on timestamp ties.
+function addFill({ fills, byId }: MarketSample, trade: Trade, id: string) {
+  const previous = byId.get(id);
+  if (previous) {
+    if (previous.time >= trade.time) return;
+    fills.splice(fills.indexOf(previous), 1);
+  } else if (fills.length === sampleCount) {
+    byId.delete(fillId(fills[sampleCount - 1].id));
+    fills.pop();
+  }
+  byId.set(id, trade);
+  if (!fills.length || trade.time <= fills[fills.length - 1].time) {
+    fills.push(trade);
+    return;
+  }
+  let low = 0;
+  let high = fills.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (fills[mid].time >= trade.time) low = mid + 1;
+    else high = mid;
+  }
+  fills.splice(low, 0, trade);
+}
+
+function sample(group: Trade[]): PressureRow | null {
   let total = 0,
     bought = 0,
     buyCount = 0,
@@ -34,6 +67,7 @@ function sample(group: Trade[]): PressureRow {
       if (t.side === "buy") priorBought += value;
     }
   }
+  if (!Number.isFinite(total) || !Number.isFinite(priorTotal)) return null;
   const buy = 100 * (bought / total);
   const prev = 100 * (priorBought / priorTotal);
   return {
@@ -55,35 +89,43 @@ export function pressureRows(
   threshold: number,
   now: number,
 ): PressureRow[] {
-  if (!Number.isFinite(now) || now <= 0) return [];
-  // Snapshot and stream messages can overlap at a reconnect. Count each fill once per market.
-  const bySymbol = new Map<string, Map<string, Trade>>();
+  if (!Number.isSafeInteger(now) || now <= 0 || now > maxDate) return [];
+  const oldest = now - 15 * 60_000;
+  const newest = Math.min(now + 5000, maxDate);
+  const bySymbol = new Map<string, MarketSample>();
   for (const t of trades) {
-    if (pair ? t.symbol !== pair : !core.has(t.symbol)) continue;
-    const group = bySymbol.get(t.symbol) ?? new Map<string, Trade>();
-    if (!t.id || group.has(t.id)) continue;
+    if (!t || (pair ? t.symbol !== pair : !core.has(t.symbol))) continue;
+    const time = t.time;
+    if (!Number.isSafeInteger(time) || time <= 0 || time < oldest || time > newest) continue;
+    let group = bySymbol.get(t.symbol);
+    // A busy market can fill its own quota without ending the scan for quieter pairs.
+    if (group?.fills.length === sampleCount && time <= group.fills[sampleCount - 1].time) continue;
     if (
-      !Number.isFinite(t.time) ||
-      t.time > now + 5000 ||
-      now - t.time > 15 * 60_000 ||
-      !(t.qty > 0 && t.price > 0) ||
-      !Number.isFinite(t.price * t.qty) ||
+      !Number.isFinite(t.price) ||
+      !Number.isFinite(t.qty) ||
+      t.price <= 0 ||
+      t.qty <= 0 ||
       (t.side !== "buy" && t.side !== "sell")
     )
       continue;
-    group.set(t.id, t);
-    if (group.size === 1) bySymbol.set(t.symbol, group);
+    const value = t.price * t.qty;
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const id = fillId(t.id);
+    if (!id) continue;
+    if (!group) {
+      group = { fills: [], byId: new Map() };
+      bySymbol.set(t.symbol, group);
+    }
+    addFill(group, t, id);
   }
 
   const rows: PressureRow[] = [];
   // A computed 15-point move can land a few floating-point units below 15.
   const epsilon = 1e-9;
-  for (const trades of bySymbol.values()) {
-    if (trades.size < sampleCount) continue;
-    const group = [...trades.values()].sort((a, b) => b.time - a.time);
-    if (now - group[0].time > 90_000) continue;
-    const row = sample(group);
-    if (![row.total, row.buy, row.prev].every(Number.isFinite)) continue;
+  for (const { fills } of bySymbol.values()) {
+    if (fills.length < sampleCount || now - fills[0].time > 90_000) continue;
+    const row = sample(fills);
+    if (!row) continue;
     if (row.buy >= threshold - epsilon && row.diff >= 15 - epsilon) row.signal = "Buying";
     else if (row.buy <= 100 - threshold + epsilon && row.diff <= -15 + epsilon) row.signal = "Selling";
     rows.push(row);

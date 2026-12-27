@@ -1,7 +1,13 @@
 "use client";
 import { createContext, useState, useEffect, useContext } from "react";
-import { INTERVALS, type Candle } from "@/lib/market";
-import { knownFunding, type FundingData, type FundingSnapshot } from "./paperFunding";
+import { INTERVALS, venue, type Candle } from "@/lib/market";
+import {
+  createFundingFeed,
+  createGateReferences,
+  knownFunding,
+  knownReference,
+  type FundingData,
+} from "./paperFunding";
 import type { Account, Order, Side } from "./engine";
 import type { DerivativesSnapshot } from "@/lib/derivatives";
 import { againstTrend, chartTrend } from "./signals";
@@ -9,114 +15,30 @@ import s from "./paperContext.module.css";
 
 export function usePaperFunding(account: Account | undefined | null, selected: string) {
   const [funding, setFunding] = useState<FundingData>(() => new Map());
-  const key = Array.from(
-    new Set(
-      [
-        selected,
-        ...(account?.positions ?? []).filter((p) => p.fundingEnabled).map((p) => p.symbol),
-      ].filter(Boolean),
-    ),
-  )
-    .sort()
+  const [feed] = useState(() => createFundingFeed(setFunding, venue));
+  // Keep the selected contract first, even when the account spans several batches.
+  const key = [
+    selected,
+    ...(account?.positions ?? []).filter((p) => p.fundingEnabled).map((p) => p.symbol),
+  ]
+    .filter(Boolean)
     .join(",");
-  useEffect(() => {
-    if (!key) return;
-    const controller = new AbortController();
-    const retry = new Map<string, number>();
-    let busy = false;
-    const symbols = key.split(",");
-    async function refresh() {
-      if (busy || document.hidden || controller.signal.aborted) return;
-      busy = true;
-      const pending = symbols.filter((symbol) => (retry.get(symbol) ?? 0) <= Date.now());
-      const worker = async () => {
-        while (pending.length && !controller.signal.aborted) {
-          const symbol = pending.shift()!;
-          let result: FundingSnapshot | "unsupported" | "unavailable" = "unavailable";
-          try {
-            const response = await fetch("/api/funding?symbol=" + encodeURIComponent(symbol), {
-              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(13000)]),
-              cache: "no-store",
-            });
-            if (response.status === 404) result = "unsupported";
-            else if (response.ok) {
-              const body = await response.json();
-              if (knownFunding(new Map([[symbol, body]]), symbol, Date.now())) result = body;
-            }
-          } catch {
-            /* Refresh on the next tick. */
-          }
-          if (controller.signal.aborted) return;
-          const now = Date.now();
-          retry.set(
-            symbol,
-            typeof result === "string"
-              ? now + (result === "unsupported" ? 600000 : 30000)
-              : Math.min(now + 60000, result.nextFundingTime + 1000),
-          );
-          const value = result;
-          setFunding((prev) => new Map(prev).set(symbol, value));
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(pending.length, 3) }, worker));
-      busy = false;
-    }
-    const first = setTimeout(refresh, 0);
-    const tick = setInterval(refresh, 3000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      clearTimeout(first);
-      clearInterval(tick);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [key]);
+  useEffect(() => feed.stop, [feed]);
+  useEffect(() => feed.select(key ? key.split(",") : []), [feed, key]);
   return funding;
 }
 
 type Context = { funding: FundingData; interval: number; candles: Candle[] };
-export const PaperContext = createContext<Context>({ funding: new Map(), interval: 0, candles: [] });
+export const PaperContext = createContext<Context | null>(null);
 // A separate indicative quote when Binance is offline. This component has
 // no access to the account or the Binance settlement cache.
 function GateReference({ symbol, now }: { symbol: string; now: number }) {
-  const [estimate, setEstimate] = useState<DerivativesSnapshot["funding"]>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    async function refresh() {
-      if (document.hidden) return;
-      try {
-        const response = await fetch(
-          "/api/derivatives?view=funding&symbol=" + encodeURIComponent(symbol),
-          {
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-            cache: "no-store",
-          },
-        );
-        if (!response.ok) return;
-        const result: DerivativesSnapshot = await response.json();
-        if (!controller.signal.aborted && result.symbol === symbol && result.contract)
-          setEstimate(result.funding);
-      } catch {
-        // Missing reference prices never affect a fill.
-      }
-    }
-    const first = setTimeout(refresh, 0);
-    const timer = setInterval(refresh, 30000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      clearTimeout(first);
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [symbol]);
-  if (
-    !estimate ||
-    !Number.isFinite(estimate.rate) ||
-    Math.abs(estimate.asOf - now) >= 60000 ||
-    !(estimate.next > now)
-  )
-    return null;
+  const [quotes, setQuotes] = useState<Map<string, DerivativesSnapshot["funding"]>>(() => new Map());
+  const [feed] = useState(() => createGateReferences(setQuotes));
+  useEffect(() => feed.stop, [feed]);
+  useEffect(() => feed.select(symbol ? [symbol] : []), [feed, symbol]);
+  const estimate = knownReference(quotes.get(symbol), now);
+  if (!estimate) return null;
   return (
     <span className={s.reference}>
       Gate estimate {estimate.rate > 0 ? "+" : ""}
@@ -127,9 +49,9 @@ function GateReference({ symbol, now }: { symbol: string; now: number }) {
 }
 
 export function FundingPanel({ symbol, now }: { symbol: string; now: number }) {
-  const { funding } = useContext(PaperContext);
+  const funding = useContext(PaperContext)?.funding;
   const reading = knownFunding(funding, symbol, now);
-  const state = funding.get(symbol);
+  const state = funding?.get(symbol);
   return (
     <details className={s.funding}>
       <summary>
@@ -142,12 +64,10 @@ export function FundingPanel({ symbol, now }: { symbol: string; now: number }) {
             " UTC"
           : state === "unsupported"
             ? "No matching contract"
-            : state
+            : state || !funding || !symbol
               ? "Unavailable"
               : "Checking…"}
-        {!reading && typeof state === "string" && (
-          <GateReference key={symbol} symbol={symbol} now={now} />
-        )}
+        <GateReference symbol={typeof state === "string" ? symbol : ""} now={now} />
       </summary>
       <p>
         {reading
@@ -165,9 +85,11 @@ export function FundingPanel({ symbol, now }: { symbol: string; now: number }) {
 }
 
 export function useTrendWarning(order: (side: Side) => Order, now: number) {
-  const { candles, interval } = useContext(PaperContext);
+  const context = useContext(PaperContext);
   const [pending, setWarning] = useState<{ side: Side; stamp: string; message: string } | null>(null);
   function conflict(input: Order, time: number) {
+    if (!context) return null;
+    const { candles, interval } = context;
     const trend = chartTrend(candles, interval, time);
     if (!trend || !againstTrend(trend.direction, input.side)) return null;
     return {

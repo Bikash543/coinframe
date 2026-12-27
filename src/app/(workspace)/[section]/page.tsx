@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { sections } from "@/lib/sections";
 import { meta } from "@/lib/site";
 
-import { getBriefing } from "@/lib/briefing";
+import { getCalendar, getNews } from "@/lib/briefing";
 import { ReadingRoom } from "@/features/Intelligence";
 
 export const revalidate = 180;
@@ -23,13 +23,12 @@ export async function generateMetadata(props: Props) {
 export default async function Section(props: Props) {
   const item = await resolveSection(props);
   if (item.slug === "news" || item.slug === "calendar") {
-    const { news, events } = await getBriefing();
     const calendar = item.slug === "calendar";
     return (
       <ReadingRoom
         key={item.slug}
         calendar={calendar}
-        initial={calendar ? { news: [], events } : { news, events: [] }}
+        initial={calendar ? { news: [], events: await getCalendar() } : { news: await getNews(), events: [] }}
       />
     );
   }

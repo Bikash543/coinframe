@@ -136,6 +136,22 @@
 .hint {
   margin-top: -4px;
 }
+.pending {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--body);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pending svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--blue);
+}
 .error,
 .notice {
   margin-top: 10px;

@@ -1,0 +1,251 @@
+.panel {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.panel button {
+  scroll-margin-block: calc(var(--bar) + 8px) calc(var(--dock, 0px) + 10px);
+}
+.panel h2 {
+  margin-bottom: 3px;
+}
+.tools,
+.asset,
+.chart,
+.spread,
+.more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tools label {
+  width: 190px;
+}
+.tools select {
+  height: 36px;
+}
+.panel table {
+  width: 100%;
+  border-spacing: 0;
+  border-collapse: separate;
+  text-align: right;
+  font-size: 13px;
+}
+.panel th,
+.panel td {
+  padding: 0 12px;
+  border-top: 1px solid var(--line);
+}
+.panel th {
+  font-weight: 550;
+}
+.panel thead th {
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--soft);
+  height: 36px;
+}
+.panel th[aria-sort] {
+  color: var(--blue);
+}
+.panel th:first-child {
+  text-align: left;
+  width: 35%;
+}
+.panel thead th:first-child {
+  padding-left: 54px;
+}
+.panel tr > :last-child {
+  padding-right: 20px;
+  width: 34%;
+}
+.panel tbody tr {
+  position: relative;
+}
+.panel tbody tr:is(:hover, :focus-within) {
+  background: var(--hover);
+}
+.panel tbody tr:is(:hover, :focus-within) .chart :is(b, svg) {
+  color: var(--blue);
+}
+.asset {
+  gap: 6px;
+}
+.asset .star {
+  position: relative;
+  z-index: 1;
+  width: 36px;
+  height: 36px;
+}
+.asset .star:hover {
+  background: var(--accent-soft);
+}
+.chart {
+  min-height: 52px;
+  padding-block: 6px;
+  text-align: left;
+}
+.chart svg {
+  display: inline-block;
+  margin-left: 5px;
+  vertical-align: -2px;
+  color: var(--muted);
+}
+/* The chart target fills the row except for the independent watch button. */
+.chart::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.chart:focus-visible {
+  outline: none;
+}
+.chart:focus-visible::after {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.panel small {
+  display: block;
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--muted);
+}
+.name small {
+  max-width: 16cqi;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name b {
+  overflow-wrap: anywhere;
+}
+.spread {
+  justify-content: flex-end;
+}
+.spread b {
+  min-width: 10ch;
+  white-space: nowrap;
+}
+.track {
+  position: relative;
+  flex: 1;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  pointer-events: none;
+}
+.track::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  inset-block: -3px;
+  width: 1px;
+  background: var(--muted);
+}
+.track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+}
+.more {
+  justify-content: center;
+  border-top: 1px solid var(--line);
+  gap: 20px;
+}
+.more button {
+  min-height: 44px;
+}
+.panel .compact {
+  display: none;
+}
+
+@container (max-width: 730px) {
+  .panel th,
+  .panel td {
+    padding-inline: 6px;
+  }
+  .panel thead th:first-child {
+    padding-left: 48px;
+  }
+  .panel tr > :last-child {
+    padding-right: 14px;
+    width: 25%;
+  }
+  .track,
+  .chart svg {
+    display: none;
+  }
+}
+@container (max-width: 570px) {
+  .tools {
+    width: 100%;
+  }
+  .tools label {
+    min-width: 0;
+    flex: 1;
+  }
+  .tools select {
+    padding-inline: 6px;
+  }
+  .panel table,
+  .panel :global(.delta) {
+    font-size: 12px;
+  }
+  .panel .volume,
+  .panel .full {
+    display: none;
+  }
+  .panel .compact {
+    display: block;
+    max-width: none;
+  }
+  .panel th:first-child {
+    width: auto;
+  }
+  .panel thead .compact {
+    display: table-cell;
+    text-align: left;
+    padding-left: 44px;
+  }
+  .asset,
+  .chart {
+    gap: 3px;
+  }
+}
+@container (max-width: 400px) {
+  .panel .chart :global(.coin) {
+    display: none;
+  }
+  .panel th,
+  .panel td {
+    padding-inline: 3px;
+  }
+  .panel thead .compact {
+    padding-left: 41px;
+  }
+  .panel tr > :last-child {
+    padding-right: 10px;
+  }
+}
+@container (max-width: 340px) {
+  .tools {
+    flex-wrap: wrap;
+  }
+  .tools label {
+    flex-basis: 100%;
+  }
+  .tools select {
+    width: 100%;
+  }
+  .panel thead th,
+  .panel table,
+  .panel :global(.delta) {
+    font-size: 11px;
+  }
+  .asset .star {
+    width: 30px;
+  }
+  .panel thead .compact {
+    padding-left: 36px;
+  }
+}

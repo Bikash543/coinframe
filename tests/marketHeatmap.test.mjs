@@ -134,3 +134,83 @@ test("watchlist, search and landing keep only the latest validated quote for a s
   );
   assert.deepEqual(freshQuotes([fresh], 0), []);
 });
+
+test("equal tiles leave room for mobile labels and keep their order as prices and ranks change", () => {
+  const rows = Array.from({ length: 100 }, (_, i) => quote("C" + i, 100 - i));
+  const tree = partition(rows, "Equal", 314, 537);
+  const tiles = marketTiles(tree, rows, "Equal", 314, 537);
+  // At this size a three-letter symbol and a signed change fit in 44 by 35 pixels.
+  assert(
+    tiles.every(
+      ({ x, y, w, h }) =>
+        Math.round(x + w) - Math.round(x) >= 44 && Math.round(y + h) - Math.round(y) >= 35,
+    ),
+  );
+  const updated = rows.map((row, i) => ({ ...row, volume: i })).reverse();
+  assert.deepEqual(marketTiles(tree, updated, "Equal", 314, 537), tiles);
+  const wider = marketTiles(tree, updated, "Equal", 500, 537);
+  assert.deepEqual(wider, marketTiles(partition(rows, "Equal", 500, 537), rows, "Equal", 500, 537));
+  assert.deepEqual(
+    wider.map((t) => t.symbol),
+    rows.map((r) => r.symbol),
+  );
+});
+
+test("malformed symbols and fractional exchange timestamps never enter the ranking", () => {
+  const valid = [quote("1INCH"), quote("BTC", 1, 1, now + 5000)];
+  const malformed = [quote(4), quote("   "), quote(" BTC"), quote("ETH", 1, 1, now - 0.5)];
+  assert.deepEqual(heatmapRows([...valid, ...malformed], now, "All", [], "Equal"), valid);
+});
+
+test("invalid viewports never yield non-finite rectangles", () => {
+  const rows = [quote("A"), quote("B")];
+  for (const sizing of ["Equal", "Volume"]) {
+    const tree = partition(rows, sizing, 300, 400);
+    for (const invalid of [NaN, Infinity, 0, -1]) {
+      assert.equal(partition(rows, sizing, invalid, 400), null);
+      assert.deepEqual(marketTiles(tree, rows, sizing, 300, invalid), []);
+    }
+  }
+});
+
+test("equal tiles share rounded pixel edges even when a seam lands at a half pixel", () => {
+  for (const [count, width, height] of [
+    [30, 773, 537],
+    [100, 315, 545],
+    [500, 1185, 501],
+  ]) {
+    const rows = Array.from({ length: count }, (_, i) => quote("T" + i));
+    const tiles = marketTiles(partition(rows, "Equal", width, height), rows, "Equal", width, height);
+    for (let i = 1; i < tiles.length; i++) {
+      const prev = tiles[i - 1],
+        next = tiles[i];
+      if (next.x === prev.x) assert.equal(Math.round(prev.y + prev.h), Math.round(next.y));
+      else assert.equal(Math.round(prev.x + prev.w), Math.round(next.x));
+    }
+  }
+});
+
+test("volume updates discard unusable weights without collapsing other markets", () => {
+  const rows = [quote("A"), quote("B"), quote("C")];
+  const tree = partition(rows, "Volume", 300, 100);
+  for (const invalid of [0, -1, NaN, Infinity]) {
+    const changed = [quote("A", Number.MAX_VALUE), quote("B", invalid), quote("C", Number.MAX_VALUE)];
+    const tiles = marketTiles(tree, changed, "Volume", 300, 100);
+    assert.deepEqual(
+      tiles.map((t) => [t.symbol, t.w * t.h]),
+      [
+        ["A", 15000],
+        ["C", 15000],
+      ],
+    );
+  }
+});
+
+test("trade prints do not refresh a previous day's rolling statistics", () => {
+  const old = { ...quote("OLD"), statsAsOf: now - 90001 };
+  const invalid = { ...quote("IMPOSSIBLE"), statsAsOf: now + 5001 };
+  const just = { ...quote("RECENT"), statsAsOf: now - 90000 };
+  const newerStats = { ...quote("FAST", 1, 1, now-500), statsAsOf: now-500 };
+  assert.deepEqual(freshQuotes([old, invalid, just, newerStats], now), [just, newerStats]);
+  assert.equal(heatmapRows([old], now, "All", [], "Equal").length, 0);
+});

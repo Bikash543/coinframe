@@ -354,3 +354,102 @@
     display: none;
   }
 }
+
+.news {
+  container-type: inline-size;
+}
+.news .controls:global(.feed-filter) {
+  display: grid;
+  grid-template-columns: 1fr minmax(150px, 23%) 140px 104px;
+}
+.news .controls:global(.feed-filter) :global(.input-search),
+.news .controls select {
+  min-width: 0;
+  width: 100%;
+  max-width: none;
+  height: 35px;
+}
+.news .headline {
+  padding-block: 12px;
+}
+.news .headline:focus-visible,
+.news :global(.story):focus-visible {
+  outline-offset: -3px;
+}
+.news :global(.story) > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.news .explanation {
+  gap: 4px 18px;
+  font-variant-numeric: tabular-nums;
+  padding-block: 7px;
+}
+.news .explanation > span:first-child {
+  flex: 1 1 28ch;
+}
+.news .coverage,
+.news .matches {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 3px 12px;
+  flex-wrap: wrap;
+}
+.coverage time {
+  color: var(--body);
+  white-space: nowrap;
+}
+.matches button {
+  min-height: 28px;
+  font-size: inherit;
+}
+.newsWarning,
+.previewSource {
+  padding: 8px 18px;
+  color: var(--muted);
+  background: var(--soft);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.newsWarning {
+  color: var(--body);
+  background: var(--accent-soft);
+}
+@container (max-width: 750px) {
+  .news .controls:global(.feed-filter) {
+    grid-template-columns: minmax(0, 1fr) 140px 104px;
+    padding: 0 13px 10px;
+  }
+  .news .categories {
+    grid-column: 1 / -1;
+    width: 100%;
+    border-bottom: 1px solid var(--line);
+  }
+  .news .categories button {
+    min-height: 44px;
+    margin-bottom: -1px;
+  }
+  .news .explanation > span:first-child {
+    flex-basis: 100%;
+  }
+  .newsWarning,
+  .previewSource {
+    padding-inline: 13px;
+  }
+}
+@container (max-width: 460px) {
+  .news .controls:global(.feed-filter) {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .news .controls :global(.input-search) {
+    grid-column: 1 / -1;
+  }
+  .news .refresh,
+  .news .coverage,
+  .news .matches {
+    width: 100%;
+    justify-content: space-between;
+  }
+}

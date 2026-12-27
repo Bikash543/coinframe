@@ -17,11 +17,13 @@ import {
   Bell,
   BellRing,
   ChevronDown,
+  Clock3,
   RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
-import { SYMBOLS, type Ticker } from "@/lib/market";
+import { SYMBOLS, venue, type Ticker } from "@/lib/market";
+import { watchPaperPrices } from "@/lib/paperPrices";
 import { coinNames } from "@/lib/sections";
 import { Coin } from "./Prices";
 import {
@@ -35,6 +37,7 @@ import {
   reached,
   readAlerts,
   ruleId,
+  type Active,
   type AlertBook,
   type Hit,
   type Rule,
@@ -73,39 +76,60 @@ const stamp = new Intl.DateTimeFormat("en-GB", {
 const label = (rule: Rule) =>
   rule.symbol + (rule.above ? " above " : " below ") + decimal.format(rule.target);
 
+function activeStatus(row: Active, quote: Ticker | undefined, now: number) {
+  if (row.pending) return "Waiting for the first " + venue(row.symbol) + " quote";
+  if (!fresh(quote, now)) return "Waiting for a fresh " + venue(row.symbol) + " quote";
+  if (row.waiting) return "Waiting for a move " + (row.above ? "below" : "above") + " target";
+  return "Spot " + decimal.format(quote.price) + " · " + targetDistance(row.target, quote.price);
+}
+
 function useAlerts(owner: string | null) {
   const key = keyFor(owner);
-  const [raw, setRaw] = useState<string | null>();
+  // WebSocket messages can arrive in the same React batch. Keep a synchronous
+  // snapshot so a second crossing sees the first transition before repaint.
+  const [snapshot, setSnapshot] = useState<{ raw: string | null | undefined; book: AlertBook }>(() => ({
+    raw: undefined,
+    book: readAlerts(null, supported),
+  }));
+  const latest = useRef(snapshot);
   const [temporary, setTemporary] = useState(false);
   useEffect(() => {
     if (temporary) return;
     const load = () => {
+      let raw: string | null;
       try {
-        setRaw(localStorage.getItem(key));
+        raw = localStorage.getItem(key);
       } catch {
         setTemporary(true);
-        setRaw(null);
+        raw = null;
+      }
+      if (latest.current.raw !== raw) {
+        latest.current = { raw, book: readAlerts(raw, supported) };
+        setSnapshot(latest.current);
       }
     };
-    const start = setTimeout(load, 0);
+    let mounted = true;
+    queueMicrotask(() => {
+      if (mounted) load();
+    });
     const sync = (e: StorageEvent) => {
       if (e.key === key || e.key === null) load();
     };
     window.addEventListener("storage", sync);
     return () => {
-      clearTimeout(start);
+      mounted = false;
       window.removeEventListener("storage", sync);
     };
   }, [key, temporary]);
-  const book = useMemo(() => readAlerts(raw ?? null, supported), [raw]);
-  function save(next: AlertBook) {
-    if (raw === undefined) return false;
+  function save(next: AlertBook, expected = snapshot) {
+    if (expected.raw === undefined || expected !== latest.current) return false;
     const serialized = JSON.stringify(next);
     if (!temporary) {
       try {
-        const latest = localStorage.getItem(key);
-        if (raw !== latest) {
-          setRaw(latest);
+        const stored = localStorage.getItem(key);
+        if (expected.raw !== stored) {
+          latest.current = { raw: stored, book: readAlerts(stored, supported) };
+          setSnapshot(latest.current);
           return false;
         }
         localStorage.setItem(key, serialized);
@@ -113,10 +137,17 @@ function useAlerts(owner: string | null) {
         setTemporary(true);
       }
     }
-    setRaw(serialized);
+    latest.current = { raw: serialized, book: next };
+    setSnapshot(latest.current);
     return true;
   }
-  return { book, ready: raw !== undefined, temporary, save };
+  function checkPrices(observed: Parameters<typeof evaluate>[1]) {
+    const prior = latest.current;
+    const { next, hits } = evaluate(prior.book, observed, Date.now());
+    if (next !== prior.book && save(next, prior)) return hits;
+    return [];
+  }
+  return { book: snapshot.book, ready: snapshot.raw !== undefined, temporary, save, checkPrices };
 }
 
 type EditorProps = Pick<Props, "owner" | "symbol" | "status" | "now" | "onClose" | "select"> &
@@ -146,6 +177,7 @@ function Editor({
   const [error, setError] = useState("");
   const quote = quotes.get(asset);
   const current = fresh(quote, now) ? quote.price : null;
+  const pending = current === null && !background;
   const target = parseTarget(text);
   const waiting =
     current !== null && target !== null && reached({ symbol: asset, above, target }, current);
@@ -172,10 +204,9 @@ function Editor({
   }
   function create(rule: Rule) {
     const q = quotes.get(rule.symbol);
-    if (!fresh(q, now)) return setError("Wait for a fresh " + rule.symbol + " price.");
     if (book.active.length >= maxActive)
       return setError("Remove an active alert before adding another.");
-    const next = arm(book, rule, q, now);
+    const next = arm(book, rule, fresh(q, now) ? q : undefined, now);
     if (next === book) return setError("This alert is already active.");
     if (commit(next)) {
       setHistory(false);
@@ -275,7 +306,9 @@ function Editor({
               </select>
             </label>
             <div>
-              <small>{status === "delayed" ? "Last snapshot" : "Spot price"}</small>
+              <small>
+                {venue(asset)} · {status === "delayed" ? "Last snapshot" : "Spot price"}
+              </small>
               <strong>{current === null ? "Waiting for price" : decimal.format(current)}</strong>
             </div>
           </div>
@@ -305,6 +338,7 @@ function Editor({
                 autoComplete="off"
                 placeholder="Target price"
                 aria-label="Target price in USDT"
+                aria-describedby={pending ? "price-alert-pending" : undefined}
                 maxLength={22}
                 value={text}
                 onChange={(e) => {
@@ -319,9 +353,12 @@ function Editor({
               type="submit"
               disabled={
                 !ready ||
-                current === null ||
                 (background &&
-                  (!push.data || push.unavailable || push.busy || push.data.device?.here === false))
+                  (current === null ||
+                    !push.data ||
+                    push.unavailable ||
+                    push.busy ||
+                    push.data.device?.here === false))
               }
             >
               {background
@@ -333,35 +370,45 @@ function Editor({
                 : "Create alert"}
             </button>
           </div>
-          <div className={s.presets}>
-            {[1, 3, 5, 10].map((pct) => (
-              <button
-                type="button"
-                key={pct}
-                disabled={current === null}
-                onClick={() => {
-                  if (current === null) return;
-                  setText(
-                    decimal
-                      .format(Number((current * (1 + (above ? pct : -pct) / 100)).toPrecision(10)))
-                      .replaceAll(",", ""),
-                  );
-                  setError("");
-                }}
-              >
-                {above ? "+" : "−"}
-                {pct}%
-              </button>
-            ))}
-            <small>from spot</small>
-          </div>
+          {pending ? (
+            <div id="price-alert-pending" className={s.pending} role="status">
+              <Clock3 size={15} aria-hidden="true" />
+              <span>
+                You can save a target now. The first fresh {venue(asset)} quote sets the starting price.
+                Only a later crossing triggers the alert.
+              </span>
+            </div>
+          ) : (
+            <div className={s.presets}>
+              {[1, 3, 5, 10].map((pct) => (
+                <button
+                  type="button"
+                  key={pct}
+                  disabled={current === null}
+                  onClick={() => {
+                    if (current === null) return;
+                    setText(
+                      decimal
+                        .format(Number((current * (1 + (above ? pct : -pct) / 100)).toPrecision(10)))
+                        .replaceAll(",", ""),
+                    );
+                    setError("");
+                  }}
+                >
+                  {above ? "+" : "−"}
+                  {pct}%
+                </button>
+              ))}
+              <small>from spot</small>
+            </div>
+          )}
           {current !== null && target !== null && !waiting && (
             <small className={s.hint} role="status">
               {targetDistance(target, current)}
             </small>
           )}
           {waiting && (
-            <small className={s.hint}>
+            <small className={s.hint} role="status">
               Price must first move {above ? "below" : "above"} your target to trigger a new crossing.
             </small>
           )}
@@ -449,14 +496,7 @@ function Editor({
                           <small>
                             {hit
                               ? decimal.format(row.price) + " · " + timestamp
-                              : !fresh(q, now)
-                                ? "Waiting for price"
-                                : row.waiting
-                                  ? "Waiting for a move " + (row.above ? "below" : "above") + " target"
-                                  : "Spot " +
-                                    decimal.format(q.price) +
-                                    " · " +
-                                    targetDistance(row.target, q.price)}
+                              : activeStatus(row, q, now)}
                           </small>
                         </span>
                       </button>
@@ -464,7 +504,7 @@ function Editor({
                         <button
                           className="link"
                           aria-label={"Rearm " + label(row)}
-                          disabled={active || !fresh(q, now)}
+                          disabled={active}
                           onClick={() => create(row)}
                         >
                           {!active && <RotateCcw size={13} />}
@@ -493,8 +533,8 @@ function Editor({
               {temporary
                 ? "Storage unavailable. Alerts last for this session only."
                 : "Saved in this browser."}{" "}
-              Alerts check fresh quotes while Coinframe is open. Brief moves between updates can be
-              missed.
+              Alerts check incoming trades and fresh quotes while Coinframe is open. Feed gaps can miss
+              brief moves.
               {!owner && " Log in for background notifications."}
             </p>
           </>
@@ -543,7 +583,7 @@ export default memo(function PriceAlerts({
   onCount,
 }: Props) {
   const state = useAlerts(owner);
-  const { book, save } = state;
+  const { book, checkPrices } = state;
   const [hits, setHits] = useState<Hit[]>([]);
   useEffect(() => {
     onCount(book.active.length);
@@ -562,10 +602,18 @@ export default memo(function PriceAlerts({
     return map;
   }, [watching, tickers, status, open]);
 
-  const check = useEffectEvent(() => {
-    const { next, hits } = evaluate(book, quotes, Date.now());
-    if (next !== book && save(next) && hits.length) setHits(hits);
+  const check = useEffectEvent((observed: Parameters<typeof evaluate>[1] = quotes) => {
+    const triggered = checkPrices(observed);
+    if (triggered.length) setHits((old) => [...triggered, ...old].slice(0, maxActive));
   });
+  useEffect(() => {
+    if (!watching.size) return;
+    return watchPaperPrices(watching, (q) => {
+      if (q.price === null) return;
+      check(new Map([[q.symbol, { symbol: q.symbol, price: q.price, asOf: q.asOf }]]));
+    });
+  }, [watching]);
+  // Check the latest available snapshots on first use and after reconnects.
   useEffect(() => {
     if (!watching.size || !quotes.size) return;
     let current = true;

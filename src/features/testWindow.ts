@@ -1,3 +1,4 @@
+import { maxLeverage, validLeverage } from "./simulationLimits.mjs";
 import type { TestSettings } from "./backtestEngine";
 export type Archive = { start: string; end: string };
 export type TestRequest = Archive &
@@ -57,8 +58,8 @@ export function validateRequest(input: TestRequest, archive: Archive, premium: b
     throw Error("Complete all trade settings.");
   if (balance < 0.01 || balance > 1e12)
     throw Error("Starting balance must be between 0.01 and 1 trillion USDT.");
-  if (!Number.isInteger(leverage) || leverage < 1 || leverage > 20)
-    throw Error("Choose leverage from 1× to 20×.");
+  if (!validLeverage(leverage))
+    throw Error("Choose leverage from 1× to " + maxLeverage + "×.");
   if (risk <= 0 || risk > 100) throw Error("Use a risk per trade above 0% and at most 100%.");
   if (fee < 0 || fee > 5) throw Error("Use a fee of 0% to 5% per side.");
   if (stop <= 0 || stop >= 100 / leverage)
@@ -67,7 +68,10 @@ export function validateRequest(input: TestRequest, archive: Archive, premium: b
   const { slippageBps = 0 } = input;
   if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100)
     throw Error("Use 0 to 100 whole basis points of slippage per market fill.");
-  return { start, end, balance, leverage, risk, stop, reward, fee, slippageBps };
+  const { maxHoldBars = 0 } = input;
+  if (!Number.isSafeInteger(maxHoldBars) || maxHoldBars < 0 || maxHoldBars > 288)
+    throw Error("Use 1 to 288 candles for a timed exit, or 0 to turn it off.");
+  return { start, end, balance, leverage, risk, stop, reward, fee, slippageBps, maxHoldBars };
 }
 
 // Step through complete calendar months when possible. Custom windows move by

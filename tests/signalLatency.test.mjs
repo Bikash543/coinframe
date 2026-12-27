@@ -1,0 +1,410 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+const market = new URL("../src/lib/market.ts", import.meta.url).href;
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "@/lib/market" || specifier === "./market") return next(market, context);
+    if (specifier === "@/lib/signalWindow")
+      return next(new URL("../src/lib/signalWindow.ts", import.meta.url).href, context);
+    if (specifier === "@/lib/signalSources")
+      return next(new URL("../src/lib/signalSources.ts", import.meta.url).href, context);
+    if (context.parentURL === market && specifier === "./assets.json") {
+      return { ...next(specifier, context), importAttributes: { type: "json" } };
+    }
+    return next(specifier, context);
+  },
+});
+
+const { preferredInterest } = await import("../src/lib/signalSources.ts");
+const { GET } = await import("../src/app/api/signals/route.ts");
+const { signalFeed } = await import("../src/features/signalFeed.ts");
+hooks.deregister();
+
+const minute = 60000;
+const boundary = Date.UTC(2026, 11, 26, 6, 0, 0);
+const end = boundary + 3000;
+const response = (body, asOf = end) =>
+  Response.json(body, { headers: { Date: new Date(asOf).toUTCString() } });
+const binance = (pair = "BTCUSDT", times = [0, 5, 15, 60]) =>
+  times.map((m) => ({
+    symbol: pair,
+    timestamp: boundary - m * minute,
+    sumOpenInterest: m ? "100" : "120",
+    sumOpenInterestValue: "30284",
+  }));
+const bybit = (pair = "BTCUSDT", times = [0, 5, 15, 60]) => ({
+  retCode: 0,
+  time: end,
+  result: {
+    category: "linear",
+    symbol: pair,
+    list: times.map((m) => ({
+      timestamp: String(boundary - m * minute),
+      openInterest: m ? "200" : "220",
+      singleOpenInterest: m ? "100" : "110",
+    })),
+  },
+});
+const run = (symbol, part = "oi") =>
+  GET(new Request("http://localhost/api/signals?symbol=" + symbol + "&part=" + part));
+
+test("a fresh exact-boundary Binance contract wins without fetching fallback or dominance", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    calls.push(input);
+    return response(binance());
+  });
+  const [one, two] = await Promise.all([run("BTC"), run("BTC")]);
+  const data = await one.json();
+  assert.deepEqual(data, await two.json());
+  assert.equal(data.oi.source, "Binance");
+  assert.equal(data.oi.unit, "BTC");
+  assert.equal(data.dominance, null);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes("openInterestHist"));
+  assert.ok(Math.abs(data.oi.change[5] - 20) < 1e-8);
+  assert.equal((await run("NOCOIN")).status, 400);
+  assert.equal((await run("BTC", "nonexistent")).status, 400);
+});
+
+test("Bybit takes over incomplete Binance data using one exchange for all three periods", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    if (url.includes("fapi.binance.com")) return response(binance("ETHUSDT", [0, 5, 15]));
+    return response(bybit("ETHUSDT"));
+  });
+  const row = await preferredInterest("ETH");
+  assert.equal(row.source, "Bybit");
+  assert.equal(row.unit, "ETH");
+  assert.equal(row.value, 110);
+  assert.ok(Object.values(row.change).every((n) => Math.abs(n - 10) < 1e-8));
+  assert.equal(calls.length, 2);
+});
+
+test("a one-window scan can use exact Bybit 1h endpoints while the combined reading remains incomplete", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("fapi.binance.com")) return response(binance("SOLUSDT", [0, 5, 15]));
+    if (url.includes("bytick")) return response(bybit("SOLUSDT", [0, 60]));
+    return response([]);
+  });
+  const all = await preferredInterest("SOL");
+  const hour = await preferredInterest("SOL", 60);
+  assert.equal(all.source, "Binance");
+  assert.equal(all.change[60], null);
+  assert.equal(hour.source, "Bybit");
+  assert.equal(hour.change[5], null);
+  assert.ok(hour.change[60] > 0);
+});
+
+test("contradictory Bybit counts, wrong symbols and the wrong minute cannot confirm interest", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("fapi.binance.com")) return response(binance("BTCUSDT"));
+    if (!url.includes("bytick")) return response([]);
+    const out = bybit("XRPUSDT");
+    out.result.list[0].openInterest = "100";
+    out.result.list.push({ ...out.result.list[2], timestamp: String(boundary - 10) });
+    return response(out);
+  });
+  const row = await preferredInterest("XRP");
+  assert.equal(row?.change?.[5] ?? null, null);
+  assert.equal(row?.change?.[15] ?? null, null);
+  assert.equal(row?.change?.[60] ?? null, null);
+});
+
+test("no pre-close response or conflicting duplicate can silently confirm a new 5m window", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("fapi.binance.com")) return response(binance("ADAUSDT"), boundary - 1);
+    if (!url.includes("bytick")) return response([]);
+    const out = bybit("ADAUSDT");
+    out.result.list.push({ ...out.result.list[0], openInterest: "222", singleOpenInterest: "111" });
+    return response(out);
+  });
+  const data = await preferredInterest("ADA");
+  assert.ok(data && data.asOf < boundary);
+  assert.equal(data.closedAt[5], null);
+});
+
+function candlesticks(n, now, symbol = "BTC") {
+  const step = n * minute;
+  const end = now - (now % step);
+  return {
+    symbol,
+    source: "Binance",
+    interval: n,
+    candles: Array.from({ length: 120 }, (_, i) => ({
+      time: (end - (119 - i) * step) / 1000,
+      open: 10,
+      high: 12,
+      low: 9,
+      close: 11,
+      volume: 84,
+      closed: i < 119,
+    })),
+  };
+}
+
+test("an unresolved dominance request cannot delay completed price and OI analysis", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const late = Promise.withResolvers(),
+    oi = Promise.withResolvers(),
+    published = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("dominance")) return late.promise;
+    if (url.includes("part=oi")) return oi.promise;
+    const n = Number(new URL(url, "http://localhost").searchParams.get("interval"));
+    return response(candlesticks(n, end));
+  });
+  const pending = signalFeed()("BTC", "Binance", new AbortController().signal, (r) => published.push(r));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(published.at(-1).loadingOI, true);
+  assert.deepEqual(published.at(-1).waiting, []);
+  const first = published.at(-1);
+  oi.resolve(response({ symbol: "BTC", oi: { source: "Binance" } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(published.at(-1).loadingOI, false);
+  assert.equal(published.at(-1).loadingDominance, true);
+  assert.equal(first.context.oi, null);
+  late.resolve(response({ dominance: { btc: 57, usdt: 6, asOf: end } }));
+  await pending;
+  assert.equal(published.at(-1).context.dominance.btc, 57);
+  assert.equal(published.at(-1).loadingDominance, false);
+});
+
+test("only complete closed bars can be reused and only until their own next close", async (t) => {
+  let now = end;
+  t.mock.method(Date, "now", () => now);
+  const periods = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("dominance")) return response({ dominance: { btc: 57, usdt: 6, asOf: now } });
+    if (url.includes("part=oi")) return response({ symbol: "BTC", oi: null });
+    const n = Number(new URL(url, "http://localhost").searchParams.get("interval"));
+    periods.push(n);
+    const bars = candlesticks(n, now);
+    if (n === 60) bars.candles[50].closed = false;
+    return response(bars);
+  });
+  const cache = signalFeed(),
+    states = [];
+  const run = (force = false) =>
+    cache("BTC", "Binance", new AbortController().signal, (r) => states.push(r), force);
+  await run();
+  now += 30000;
+  await run();
+  assert.deepEqual(periods, [5, 15, 60, 60]);
+  assert.equal(states.at(-1).bars[0].length, 119);
+  now += 5 * minute;
+  await run();
+  assert.deepEqual(periods.slice(4), [5, 60]);
+  await run(true);
+  assert.deepEqual(periods.slice(-3), [5, 15, 60]);
+});
+
+test("a symbol change, abort or UTC rollover discards late work", async (t) => {
+  let now = end;
+  t.mock.method(Date, "now", () => now);
+  const pending = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url) => {
+    await pending.promise;
+    return response(url.includes("candles") ? candlesticks(5, end, "ETH") : { symbol: "ETH", oi: {} });
+  });
+  const load = signalFeed();
+  const first = new AbortController();
+  const events = [];
+  const one = load("BTC", "Binance", first.signal, (row) => events.push(row));
+  const two = load("SOL", "Binance", new AbortController().signal, (row) => events.push(row));
+  first.abort();
+  now += 5 * minute;
+  pending.resolve();
+  await Promise.all([one, two]);
+  assert.deepEqual(events, []);
+  await load("BTC", "Binance", new AbortController().signal, (row) => events.push(row));
+  assert.deepEqual(events.at(-1).bars, [[], [], []]);
+  assert.equal(events.at(-1).context.oi, null);
+});
+
+test("a quick revisit reuses complete interest for its own coin and close only", async (t) => {
+  let now = end,
+    complete = true;
+  const hits = [];
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const params = new URL(url, "http://localhost").searchParams;
+    const symbol = params.get("symbol");
+    if (params.get("part") === "dominance")
+      return response({ dominance: { btc: 57, usdt: 6, asOf: now } });
+    if (params.get("part") === "oi") {
+      hits.push(symbol);
+      return response({
+        symbol,
+        oi: {
+          closedAt: Object.fromEntries(
+            [5, 15, 60].map((period) => [period, now - (now % (period * minute))]),
+          ),
+          change: { 5: 1, 15: 2, 60: complete ? 0 : null },
+          source: "Binance",
+          asOf: now,
+        },
+      });
+    }
+    return response(candlesticks(Number(params.get("interval")), now, symbol));
+  });
+  const cache = signalFeed(),
+    states = [];
+  const run = (symbol, force = false) =>
+    cache(symbol, "Binance", new AbortController().signal, (r) => states.push(r), force);
+  await run("BTC");
+  await run("ETH");
+  await run("BTC");
+  assert.deepEqual(hits, ["BTC", "ETH"]);
+  assert.equal(states.at(-1).context.oi.change[60], 0);
+  now += 15000;
+  await run("BTC");
+  await run("BTC", true);
+  assert.equal(hits.length, 4);
+  now = boundary + 5 * minute - 1000;
+  await run("BTC");
+  now += 1100;
+  complete = false;
+  await run("BTC");
+  await run("BTC");
+  assert.equal(hits.length, 7);
+});
+
+test("Signal borrows a matching verified chart tail and excludes live prices", async (t) => {
+  const { createChartCache } = await import("../src/lib/chartCache.ts");
+  let now = end;
+  t.mock.method(Date, "now", () => now);
+  const cache = createChartCache();
+  const chart = candlesticks(60, now).candles;
+  chart.at(-1).close = 999;
+  cache.put("Binance", "BTC", 60, chart, now);
+  const incomplete = candlesticks(15, now).candles;
+  incomplete[95].closed = false;
+  cache.put("Binance", "BTC", 15, incomplete, now);
+  cache.put("Bybit", "BTC", 5, candlesticks(5, now).candles, now);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const params = new URL(url, "http://localhost").searchParams;
+    const symbol = params.get("symbol");
+    if (params.get("part")) return response({ symbol, oi: null, dominance: null });
+    const interval = Number(params.get("interval"));
+    calls.push(interval);
+    return response(candlesticks(interval, now, symbol));
+  });
+  const run = async (symbol = "BTC", force = false) => {
+    calls.length = 0;
+    let state;
+    await signalFeed(cache.get)(
+      symbol,
+      "Binance",
+      new AbortController().signal,
+      (s) => {
+        state = s;
+      },
+      force,
+    );
+    return state;
+  };
+  const ready = await run();
+  assert.deepEqual(calls, [5, 15]);
+  assert.equal(ready.bars[2].length, 119);
+  assert.equal(ready.bars[2].at(-1).close, 11);
+  assert.equal(ready.bars[2].at(-1).time * 1000, boundary - 60 * minute);
+  await run("BTC", true);
+  assert.deepEqual(calls, [5, 15, 60]);
+  await run("ETH");
+  assert.deepEqual(calls, [5, 15, 60]);
+  now += 60 * minute;
+  await run();
+  assert.deepEqual(calls, [5, 15, 60]);
+});
+
+test("a normal Signal refresh fetches only four candles for a new interval and validates overlap before reuse", async (t) => {
+  let now = end;
+  let mode = "normal";
+  const calls = [];
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const params = new URL(url, "http://localhost").searchParams;
+    if (params.get("part")) return response({ symbol: "BTC", oi: null, dominance: null }, now);
+    const n = Number(params.get("interval"));
+    const limit = Number(params.get("limit"));
+    calls.push([n, limit]);
+    const item = candlesticks(n, now);
+    item.candles = item.candles.slice(-limit);
+    if (n === 5 && mode === "change") item.candles.at(-3).volume = 245;
+    if (n === 5 && mode === "offline") return new Response(null, { status: 503 });
+    if (n === 5 && mode === "late") item.candles.at(-2).closed = false;
+    return response(item, now);
+  });
+  const load = signalFeed();
+  async function run(offset, force = false) {
+    calls.length = 0;
+    now = end + offset * 5 * minute;
+    let state;
+    await load(
+      "BTC",
+      "Binance",
+      new AbortController().signal,
+      (x) => {
+        state = x;
+      },
+      force,
+    );
+    return state;
+  }
+  const initial = await run(0);
+  assert.deepEqual(calls, [
+    [5, 120],
+    [15, 120],
+    [60, 120],
+  ]);
+  assert.equal(initial.bars[0].length, 119);
+  const refresh = await run(1);
+  assert.deepEqual(calls, [[5, 4]]);
+  assert.deepEqual(refresh.bars[0], candlesticks(5, now).candles.slice(0, -1));
+  mode = "change";
+  const repair = await run(2);
+  assert.deepEqual(calls, [
+    [5, 4],
+    [5, 120],
+  ]);
+  assert.equal(repair.bars[0].at(-2).volume, 245);
+  mode = "normal";
+  await run(3, true);
+  assert.deepEqual(calls, [
+    [5, 120],
+    [15, 120],
+    [60, 120],
+  ]);
+  mode = "offline";
+  const outage = await run(4);
+  assert.deepEqual(calls, [[5, 4]]);
+  assert.deepEqual(outage.bars[0], []);
+  mode = "normal";
+  await run(4);
+  assert.deepEqual(calls, [[5, 120]]);
+  mode = "late";
+  const incomplete = await run(5);
+  assert.deepEqual(calls, [
+    [5, 4],
+    [5, 120],
+  ]);
+  assert.equal(incomplete.bars[0].at(-2).closed, false);
+  mode = "normal";
+  await run(5);
+  assert.deepEqual(calls, [[5, 120]]);
+  await run(8);
+  assert.deepEqual(calls, [
+    [5, 120],
+    [15, 4],
+  ]);
+});

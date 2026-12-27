@@ -187,7 +187,7 @@ test("invalid settings, missing bars and malformed prices abort before simulatio
     { end: start },
     { leverage: 0 },
     { leverage: 1.5 },
-    { leverage: 21 },
+    { leverage: 51, stop: 1 },
     { stop: 20 },
     { stop: 0 },
     { risk: 101 },

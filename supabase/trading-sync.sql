@@ -59,13 +59,18 @@ begin
       insert into public.paper_accounts (user_id, account)
         values (p_owner, p_account)
         on conflict (user_id) do nothing
-        returning revision into v_revision;
+        returning revision, account into v_revision, v_account;
     else
       update public.paper_accounts set account = p_account
         where user_id = p_owner and revision = p_base
-        returning revision into v_revision;
+        returning revision, account into v_revision, v_account;
     end if;
     if v_revision is not null then
+      -- A leaderboard guard can replace an invalid ranked wallet with the
+      -- restored practice wallet. Clients must adopt the stored version.
+      if v_account is distinct from p_account then
+        return jsonb_build_object('state','saved','revision',v_revision,'account',v_account);
+      end if;
       return jsonb_build_object('state', 'saved', 'revision', v_revision);
     end if;
   end if;

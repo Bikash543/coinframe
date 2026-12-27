@@ -16,6 +16,12 @@
   color: var(--body);
   letter-spacing: 0;
 }
+.reading small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 2px;
+}
 .reading strong {
   display: block;
   font-size: 19px;
@@ -39,15 +45,15 @@
 .track[data-ready="true"] {
   background: linear-gradient(
     90deg,
-    #ca3851 0 19%,
+    var(--red) 0 19%,
     transparent 19% 20%,
-    #eb7b87 20% 39%,
+    color-mix(in srgb, var(--red) 62%, var(--surface)) 20% 39%,
     transparent 39% 40%,
     var(--outline) 40% 60%,
     transparent 60% 61%,
-    #5ac9a6 61% 80%,
+    color-mix(in srgb, var(--green) 62%, var(--surface)) 61% 80%,
     transparent 80% 81%,
-    #009b76 81%
+    var(--green) 81%
   );
 }
 .track i {
@@ -104,30 +110,52 @@
 }
 .panel summary {
   display: flex;
-  gap: 3px;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 14px;
   list-style: none;
-  cursor: pointer;
   color: var(--blue);
   font-size: 11.5px;
-  font-weight: 530;
+  font-weight: 560;
   width: fit-content;
-  position: absolute;
-  right: 18px;
-  top: 13px;
+  margin-top: 6px;
+  min-height: 26px;
+  outline-offset: 3px;
+}
+.panel summary > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sample {
+  font-weight: 480;
+  color: var(--body);
 }
 .panel summary::-webkit-details-marker {
   display: none;
 }
-.panel summary:hover {
+.panel summary:hover > span:first-child {
   text-decoration: underline;
 }
 .panel details[open] svg {
   transform: rotate(180deg);
 }
-.panel details[open] {
-  border-top: 1px solid var(--line);
-  margin-top: 14px;
+.coverage {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px 14px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--body);
+}
+.coverage dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 625;
 }
 .panel details p {
   font-size: 12.5px;
@@ -139,13 +167,6 @@
 @container (min-width:920px) {
   .line {
     grid-template-columns: minmax(163px, 0.78fr) 1.25fr 1.5fr minmax(166px, 0.86fr);
-  }
-  .panel summary {
-    position: static;
-    margin-top: 6px;
-  }
-  .panel details[open] {
-    margin-top: 8px;
   }
 }
 @container (max-width:919px) {
@@ -159,15 +180,11 @@
     padding: 0;
     grid-column: 1/-1;
   }
-  .panel summary {
-    top: auto;
-    bottom: 14px;
-  }
-  .panel details[open] {
-    padding-bottom: 22px;
-  }
 }
 @container (max-width:725px) {
+  .coverage {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .line {
     grid-template-columns: 1fr 1.3fr;
     gap: 13px;
@@ -205,12 +222,11 @@
   .reason {
     font-size: 12px;
   }
-  .panel summary {
-    position: static;
-    margin-top: 7px;
-  }
-  .panel details[open] {
-    padding: 0;
+}
+@container (max-width:290px) {
+  .line,
+  .coverage {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 730px) {

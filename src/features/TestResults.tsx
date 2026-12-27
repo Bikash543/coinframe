@@ -488,7 +488,7 @@ function Comparison({
           <p>{r.text}</p>
           <span>
             {money(r.balance)} USDT · {r.leverage}× · {r.risk}% risk · {r.stop}% stop · 1:{r.reward} ·{" "}
-            {r.fee}% fee · {r.slippageBps ?? 0} bps slippage
+            {r.fee}% fee · {r.slippageBps ?? 0} bps slippage · {r.maxHoldBars ? r.maxHoldBars + " bars max" : "No time limit"}
           </span>
         </div>
       ))}
@@ -498,6 +498,40 @@ function Comparison({
       </button>
     </div>
   );
+}
+
+function Validation({run}:{run:CompletedRun}) {
+  const {request:r,report:p}=run;
+  const checks=p.checks;
+  if(!checks) return <p className={t.note}>Rerun this test to include validation.</p>;
+  const {earlier,later,stress,split}=checks;
+  const date=split?new Date(split*1000).toISOString().slice(0,16).replace("T"," "):null;
+  const scenarios=[
+    {label:"Full period",value:{trades:p.total,wins:p.wins,net:p.cash-r.balance,returnPct:pct(p.cash,r.balance),drawdownPct:100*p.drawdown,costs:p.fees+p.slippageCost}},
+    {label:earlier?.bars ? `Earlier · ${earlier.bars} bars` : "Earlier",value:earlier},
+    {label:later?.bars ? `Later · ${later.bars} bars` : "Later",value:later},
+    {label:"Higher costs",value:stress},
+  ];
+  return <div className={s.validation}>
+    <div className={s.insights}>
+      <section><h3>Later period</h3>
+        <strong className={later?.trades?tone(later.returnPct):""}>{later?.trades?signed(later.returnPct)+"%":"No comparison"}</strong>
+        <p>{!split?"Choose at least four candles for a split test.":!later?.trades?"No trades closed in the later period.":later.trades<30?"Only "+later.trades+" later trades. Treat the result as a small sample.":earlier&&earlier.net>0&&later.net<=0?"The earlier profit disappeared in the most recent period.":"Each period starts with the original balance and no open positions."}</p>
+      </section>
+      <section><h3>Higher trading costs</h3>
+        <strong className={stress?.trades?tone(stress.returnPct):""}>{stress?.trades?signed(stress.returnPct)+"%":"No comparison"}</strong>
+        <p>{checks.skipped??(!stress?.trades?"No fills under higher costs.":stress.net<=0&&p.cash>r.balance?"Higher costs erased the original profit.":signed(stress.returnPct-pct(p.cash,r.balance))+" percentage points compared with the full period.")}</p>
+      </section>
+    </div>
+    <div className={t.scroll} role="region" tabIndex={0} aria-label="Validation results">
+      <table><thead><tr><th>Run</th><th>Trades</th><th>Win rate</th><th>Net USDT</th><th>Return</th><th>Max drawdown</th><th>Costs · USDT</th></tr></thead>
+      <tbody>{scenarios.map(({label,value:v})=>v&&<tr key={label}><td>{label}</td><td>{v.trades}</td><td>{v.trades?money(100*v.wins/v.trades)+"%":"—"}</td>
+        <td className={tone(v.net)}>{signed(v.net)}</td><td className={tone(v.net)}>{signed(v.returnPct)}%</td>
+        <td>{money(v.drawdownPct)}%</td><td>{money(v.costs)}</td></tr>)}</tbody></table>
+    </div>
+    {date&&<p className={t.note}>The split is {date} UTC. Earlier trades close at the boundary. Later signals can use prior candles for indicators. The two independent returns do not add up to the full run.</p>}
+    <p className={t.note}>{stress && <>The higher-cost test applied {checks.stressFee}% fees per side and {checks.stressSlippage} bps of slippage on market fills. </>} Costs include slippage already reflected in the fill price. These are historical simulations.</p>
+  </div>;
 }
 
 export function Performance({
@@ -528,7 +562,7 @@ export function Performance({
       </div>
       <div className={s.heading}>
         <span>
-          {title(r)} · {p.side}
+          {title(r)} · {p.side}{r.maxHoldBars?" · "+r.maxHoldBars+" bars max":""}
         </span>
         {edited && (
           <button type="button" className={s.copy} disabled={busy} onClick={() => restore(r)}>
@@ -561,7 +595,7 @@ export function Performance({
         <p className={t.note}>No trades filled. Try different entry conditions or another date range.</p>
       )}
       <div className={s.tabs} role="group" aria-label="Report views">
-        {["Performance", "Monthly", "Exit reasons", "Compare runs"].map((v) => (
+        {["Performance", "Validation", "Monthly", "Exit reasons", "Compare runs"].map((v) => (
           <button
             key={v}
             disabled={v === "Compare runs" && !previous}
@@ -623,6 +657,8 @@ export function Performance({
             </div>
           </div>
         </div>
+      ) : tab === "Validation" ? (
+        <Validation run={run}/>
       ) : tab === "Compare runs" && previous ? (
         <Comparison {...{ run, previous, restore, busy }} />
       ) : (

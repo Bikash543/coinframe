@@ -4,7 +4,9 @@ import {
   estimateFill,
   liquidity,
   liquiditySnapshot,
+  liveSlippage,
   overallLiquidity,
+  requiredLiquidityPairs,
 } from "../src/features/liquidity.ts";
 
 const book = {
@@ -180,4 +182,77 @@ test("overall liquidity distinguishes no nearby orders from no data, and flags t
   const limited = overallLiquidity(books, pairs, at).stats;
   assert.equal(limited.bidLimited, true);
   assert.equal(limited.askLimited, false);
+});
+
+test("live slippage compares both sides at the selected size and includes prices outside the band", () => {
+  assert.equal(liquiditySnapshot(book).bidShare, null);
+  assert.deepEqual(liveSlippage(book, "live", 99), { buy: 0, sell: 0 });
+  const estimate = liveSlippage(book, "live", 152);
+  close(estimate.buy, (152 / 1.5 / 101 - 1) * 10000);
+  close(estimate.sell, (1 - 152 / (1 + 53 / 98) / 99) * 10000);
+  const thin = { ...book, asks: book.asks.slice(0, 1) };
+  assert.deepEqual(liveSlippage(thin, "live", 152), { buy: null, sell: estimate.sell });
+  assert.deepEqual(liveSlippage(book, "live", 1e9), { buy: null, sell: null });
+});
+
+test("the overview never extrapolates beyond the twentieth price", () => {
+  const levels = Array.from({ length: 21 }, (_, i) => [99 - i, 1]);
+  const limited = { ...book, bids: levels, asks: [[101, 100]] };
+  // The first twenty bids span 99 through 80, for a total of 1,790 USDT.
+  const exact = liveSlippage(limited, "live", 1790);
+  close(exact.sell, (1 - 89.5 / 99) * 10000);
+  assert.deepEqual(liveSlippage(limited, "live", 1790.01), { buy: 0, sell: null });
+});
+
+test("live slippage is unavailable for missing, delayed or disconnected quotes", () => {
+  for (const status of ["delayed", "connecting", "offline"])
+    assert.equal(liveSlippage(book, status, 100), null);
+  assert.equal(liveSlippage(null, "live", 100), null);
+  for (const size of [0, -1, Infinity, NaN]) assert.equal(liveSlippage(book, "live", size), null);
+  for (const asks of [[], [[99, 1]], [[98, 2]], [[Infinity, 1]]]) {
+    assert.equal(liveSlippage({ ...book, asks }, "live", 100), null);
+    assert.equal(estimateFill({ ...book, asks }, "sell", 10, 20), null);
+  }
+});
+
+test("invalid prices or quantities cannot manufacture a fill", () => {
+  for (const row of [
+    [100, 1],
+    [101, 1],
+    [102, Infinity],
+    [102, -1],
+    [102, NaN],
+    [102, 0],
+  ]) {
+    const broken = { ...book, asks: [[101, 1], row, [103, 100]] };
+    assert.equal(estimateFill(broken, "buy", 102, 20), null);
+  }
+  assert.equal(estimateFill(book, "other", 100, 20), null);
+});
+
+test("coverage identifies missing pairs and ages only fresh, unique snapshots", () => {
+  const books = new Map(pairs.map((s) => snapshot(s, 10)));
+  books.get("ETH").time -= 4999;
+  books.get("SOL").time -= 5000;
+  const result = overallLiquidity(books, [...pairs, "BTC"], at);
+  assert.equal(result.count, 3);
+  assert.equal(result.stats.oldestAgeMs, 4999);
+  assert.deepEqual(result.stats.missing, ["SOL"]);
+  assert.deepEqual(overallLiquidity(books, pairs, at + 1), { count: 2, stats: null });
+  assert.equal(requiredLiquidityPairs(20), 15);
+  assert.equal(requiredLiquidityPairs(5), 4);
+});
+
+test("invalid timestamps, crossed and empty books do not inflate coverage", () => {
+  const books = new Map(pairs.map((s) => snapshot(s, 10)));
+  for (const time of [NaN, Infinity, at - 0.5, at + 1]) {
+    books.get("ETH").time = time;
+    const result = overallLiquidity(books, pairs, at);
+    assert.deepEqual(result.stats.missing, ["ETH"]);
+    assert.equal(result.stats.oldestAgeMs, 0);
+  }
+  books.get("XRP").asks = [];
+  books.get("BTC").asks = [[9000, 1]];
+  assert.deepEqual(overallLiquidity(books, pairs, at), { count: 1, stats: null });
+  assert.deepEqual(overallLiquidity(books, pairs, NaN), { count: 0, stats: null });
 });

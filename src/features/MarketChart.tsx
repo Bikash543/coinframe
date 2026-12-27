@@ -1,22 +1,30 @@
 "use client";
 import { ChartTrend } from "./ChartTrend";
 import ChartWorkspace, { type ChartTargets } from "./ChartWorkspace";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { CandlestickChart, ChartLine, ChevronDown, Maximize2, Minimize2, Star } from "lucide-react";
 import type { Account } from "./engine";
 import { paperChart, type PaperChart } from "./paperChart";
 import s from "./paperLevels.module.css";
+import styles from "./marketChart.module.css";
 import { Coin, Delta } from "./Prices";
 import { price } from "@/lib/format";
-import { INTERVALS, venue, type Ticker, type Candle } from "@/lib/market";
+import { INTERVALS, venue, type Ticker, type Candle, type SpotSource } from "@/lib/market";
 
-export default function MarketChart({
+import type { CurrentPrice } from "@/lib/currentPrice";
+
+import LiveSpotPrice from "./LiveSpotPrice";
+import { LoadingPulse } from "./Loading";
+
+function MarketChart({
   now,
   symbol,
+  source = venue(symbol),
   openSearch,
   interval,
   setIntervalMinutes,
   quote,
+  priceFeed,
   loading,
   candles,
   retry,
@@ -29,10 +37,12 @@ export default function MarketChart({
 }: {
   now?: number;
   symbol: string;
+  source?: SpotSource;
   openSearch?: () => void;
   interval: number;
   setIntervalMinutes?: (n: number) => void;
   quote?: Ticker;
+  priceFeed?: CurrentPrice;
   loading: boolean;
   candles: Candle[];
   retry: () => void;
@@ -43,6 +53,11 @@ export default function MarketChart({
   targets?: ChartTargets;
   archive?: PaperChart;
 }) {
+  const hasQuote =
+    quote?.symbol === symbol &&
+    Number.isFinite(quote.price) &&
+    quote.price > 0 &&
+    Number.isFinite(quote.change);
   const selectedId = targets?.selected;
   const orders = useMemo(
     () => (paper ? paperChart(paper, symbol, interval, selectedId) : undefined),
@@ -101,7 +116,7 @@ export default function MarketChart({
       className={"panel chart-panel" + (full ? " expanded" : "")}
       aria-label="Market chart"
     >
-      <div className="chart-controls">
+      <div className={"chart-controls " + styles.controls}>
         <div className="pair-row">
           {archive ? (
             <div className="pair-picker">
@@ -114,15 +129,25 @@ export default function MarketChart({
             </div>
           ) : (
             <>
-              <button className="pair-picker" aria-label="Chart market" onClick={openSearch}>
+              <button
+                type="button"
+                className="pair-picker"
+                aria-label={"Chart market, " + symbol + "/USDT"}
+                aria-haspopup="dialog"
+                title="Search markets"
+                disabled={!openSearch}
+                onClick={openSearch}
+              >
                 <Coin symbol={symbol} size={28} />
                 <strong>
                   {symbol}
                   <span>/USDT</span>
                 </strong>
-                <ChevronDown size={15} />
+                <ChevronDown size={15} aria-hidden="true" />
               </button>
               <button
+                type="button"
+                disabled={!toggle}
                 className={"icon-button fav" + (starred ? " starred" : "")}
                 aria-label={
                   starred ? "Remove " + symbol + " from watchlist" : "Add " + symbol + " to watchlist"
@@ -130,24 +155,49 @@ export default function MarketChart({
                 aria-pressed={starred}
                 onClick={() => toggle?.(symbol)}
               >
-                <Star size={16} />
+                <Star size={16} aria-hidden="true" />
               </button>
             </>
           )}
-          {quote && (
-            <>
-              <strong className="chart-price">{price(quote.price)}</strong>
-              <Delta value={quote.change} badge />
-            </>
+          {(hasQuote || !archive) && (
+            <div className={styles.quote}>
+              <LiveSpotPrice
+                symbol={symbol}
+                source={source}
+                now={now}
+                chart
+                quote={hasQuote ? quote : undefined}
+                feed={archive ? undefined : priceFeed}
+                fallback={
+                  loading ? (
+                    <LoadingPulse label="Loading price" />
+                  ) : (
+                    <span className="subtle">No recent quote</span>
+                  )
+                }
+              />
+              {hasQuote && (
+                <span className={styles.change}>
+                  24h<span className="sr-only"> change </span>
+                  <Delta value={quote.change} badge />
+                </span>
+              )}
+            </div>
           )}
         </div>
         <div className="chart-actions">
           {!archive && (
             <>
-              <small className="exchange-name">{venue(symbol)}</small>
-              <div className="intervals">
+              <small className="exchange-name">{source}</small>
+              <div className="intervals" role="group" aria-label="Chart interval">
                 {Array.from(INTERVALS).map(([n, text]) => (
-                  <button key={n} aria-pressed={n === interval} onClick={() => setIntervalMinutes?.(n)}>
+                  <button
+                    type="button"
+                    key={n}
+                    disabled={!setIntervalMinutes}
+                    aria-pressed={n === interval}
+                    onClick={() => setIntervalMinutes?.(n)}
+                  >
                     {text.toUpperCase().replace("M", "m")}
                   </button>
                 ))}
@@ -157,27 +207,44 @@ export default function MarketChart({
           )}
           <button
             className="icon-button"
-            title={line ? "Candlestick chart" : "Line chart"}
+            type="button"
+            title={line ? "Switch to candlestick chart" : "Switch to line chart"}
             aria-label={line ? "Candlestick chart" : "Line chart"}
             onClick={() => setLine(!line)}
           >
-            {line ? <ChartLine size={18} /> : <CandlestickChart size={18} />}
+            {line ? (
+              <CandlestickChart size={18} aria-hidden="true" />
+            ) : (
+              <ChartLine size={18} aria-hidden="true" />
+            )}
           </button>
           <button
+            type="button"
             aria-label={full ? "Exit full screen" : "Expand chart"}
             title={full ? "Exit full screen" : "Expand chart"}
             className="icon-button"
             ref={expand}
             onClick={toggleChart}
           >
-            {full ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+            {full ? (
+              <Minimize2 size={17} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={17} aria-hidden="true" />
+            )}
           </button>
         </div>
       </div>
-      {!archive && now !== undefined && <ChartTrend now={now} candles={candles} interval={interval} />}
+      {!archive && now !== undefined && (
+        <ChartTrend now={now} candles={candles} interval={interval} loading={loading} />
+      )}
       <ChartWorkspace
-        key={(owner ?? "guest") + ":" + symbol}
+        key={(owner ?? "guest") + ":" + symbol + ":" + source}
+        alternateSource={source !== venue(symbol) ? source : undefined}
         owner={owner}
+        feed={archive ? undefined : priceFeed}
+        now={now}
+        asOf={quote?.asOf}
+        source={source}
         symbol={symbol}
         interval={interval}
         candles={candles}
@@ -232,3 +299,5 @@ export default function MarketChart({
     </section>
   );
 }
+
+export default memo(MarketChart);

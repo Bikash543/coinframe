@@ -31,6 +31,19 @@ function readiness(clauses: Clause[], any = false): Readiness {
   };
 }
 
+// Finite windows need only their actual lookback. Recursive averages retain
+// the same seed history as the original simulation, regardless of date range.
+export function historyLookback(strategy: Strategy): number {
+  function count(item:Clause):number {
+    if ("any" in item) return Math.max(0,...item.any.map(count));
+    if ("all" in item) return Math.max(0,...item.all.map(count));
+    const cross=Number(item.op==="crossAbove"||item.op==="crossBelow");
+    if ([item.left,item.right].some(x=>["ema","atr","rsi"].includes(x.kind)))return 2500;
+    return Math.max(priorBars(item.left),priorBars(item.right))+cross;
+  }
+  return Math.min(2500,Math.max(0,...strategy.entry.map(count),...strategy.exit.map(count)));
+}
+
 // Inputs are validated, UTC-aligned seconds. The end boundary is exclusive.
 export function strategyWarmup(
   strategy: Strategy,

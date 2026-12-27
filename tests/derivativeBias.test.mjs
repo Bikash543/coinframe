@@ -145,3 +145,74 @@ test("exclude missing comparisons, unreported liquidation amounts and invalid vo
   assert.equal(window(basket(20, { ratio: null })).stats, null);
   assert.equal(window([], 60, NaN).stats, null);
 });
+
+test("expired, incomplete and repeated snapshots cannot hide or assemble a complete contract", () => {
+  const [fresh] = basket(1);
+  const sample = (points) => ({ symbol: fresh.symbol, points });
+  const stale = sample(fresh.points.slice(0, -6));
+  const left = sample(fresh.points.filter((_, i) => i % 2 === 0));
+  const right = sample(fresh.points.filter((_, i) => i % 2 !== 0));
+  assert.equal(window([left, right]).stats, null);
+  const expected = window([fresh]);
+  for (const snapshots of [
+    [stale, fresh],
+    [left, fresh],
+    [fresh, right, stale],
+    [fresh, structuredClone(fresh)],
+  ])
+    assert.deepEqual(window(snapshots), expected);
+});
+
+test("contradictory closes cannot decide a reading by arrival order", () => {
+  const series = basket();
+  for (const market of series.slice(0, 6)) {
+    const close = market.points.at(-1);
+    market.points.push({ ...close, mark: 1 }, { ...close });
+  }
+  const result = window(series);
+  assert.equal(result.through, end - minute);
+  assert.equal(result.stats.count, names.length);
+  assert.equal(result.stats.oi, 343 * names.length);
+  for (const market of series) market.points.reverse();
+  assert.deepEqual(window(series), result);
+  const expired = window(series, 60, end + maxBiasAge);
+  assert.equal(expired.through, end);
+  assert.equal(expired.stats.count, 14);
+  assert.equal(expired.stats.bias, "Insufficient data");
+});
+
+test("conflicting contract histories only exclude windows containing the disputed minute", () => {
+  const series = basket();
+  const correction = structuredClone(series[0]);
+  correction.points.at(-31).buySize = 10;
+  const first = window([correction, ...series]);
+  assert.equal(first.through, end);
+  assert.equal(first.stats.count, 19);
+  assert.equal(first.stats.longs, 19 * 60);
+  assert.deepEqual(window([...series, correction]), first);
+  assert.deepEqual(window([...series, correction], 15), window(series, 15));
+  const conflict = { symbol: correction.symbol, points: [{ ...correction.points.at(-1), oi: 1 }] };
+  assert.equal(window([...series, conflict]).stats.count, 19);
+});
+
+test("invalid per-market changes and overflowing totals never appear as fresh readings", () => {
+  const series = basket();
+  series[0].points.at(-61).oi = Number.MIN_VALUE;
+  assert.equal(window(series).stats.count, 19);
+  for (const market of series) market.points.at(-1).oi = Number.MAX_VALUE / 10;
+  const fallback = window(series);
+  assert.equal(fallback.through, end - minute);
+  assert.equal(fallback.stats.oi, names.length * 343);
+  assert.equal(window(series, 60, end + maxBiasAge).through, 0);
+});
+
+test("unstable response order, future observations and off-grid times cannot change a reading", () => {
+  const series = basket();
+  for (const [index, market] of series.entries()) market.points.at(-1).oi = index ? 0.03 : 100000000;
+  const expected = derivativeOverview(series, names, end + 5000);
+  for (const market of series) {
+    const last = market.points.at(-1);
+    market.points.push(null, { ...last, time: end + minute }, { ...last, time: end + 1 });
+  }
+  assert.deepEqual(derivativeOverview(series.reverse(), names, end + 5000), expected);
+});

@@ -1,0 +1,665 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+const lib = new URL("../src/lib/", import.meta.url);
+const hooks = registerHooks({
+  resolve(spec, context, next) {
+    if (spec.startsWith("@/lib/")) return next(new URL(spec.slice(6) + ".ts", lib).href, context);
+    if (spec === "../lib/market") return next(spec + ".ts", context);
+    if (
+      spec.startsWith("./") &&
+      /^\.\/[A-Za-z0-9]+$/.test(spec) &&
+      context.parentURL?.startsWith(lib.href)
+    ) {
+      return next(spec + ".ts", context);
+    }
+    if (spec === "./assets.json") return { ...next(spec, context), importAttributes: { type: "json" } };
+    return next(spec, context);
+  },
+});
+const { subscribeToMarkets } = await import("../src/lib/useMarket.ts");
+const { createCurrentPrice } = await import("../src/lib/currentPrice.ts");
+const { observePaperSymbols, watchPaperPrices } = await import("../src/lib/paperPrices.ts");
+const { featuredStream } = await import("../src/features/landingFeed.ts");
+const { applyChartPrint } = await import("../src/lib/chartPrint.ts");
+const { readLiveCandle, mergeLiveCandle, reconcileLiveChart } = await import("../src/lib/liveCandle.ts");
+const { binanceStream, spotConnection, warmSpotConnection, rememberFeatured, recentFeatured } =
+  await import("../src/lib/marketSocket.ts");
+const { marketPreloads } = await import("../src/lib/marketWarmup.ts");
+const { createBreadthFeed } = await import("../src/features/breadthFeed.ts");
+hooks.deregister();
+
+const base = Date.UTC(2026, 11, 25, 13, 1, 5);
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const quote = (source, symbol = "BTC", price = 100, at = Date.now()) => ({
+  source,
+  symbol,
+  price,
+  asOf: at,
+  low: 90,
+  high: 110,
+  change: 1,
+  volume: 40000,
+});
+const delay = () => Promise.withResolvers();
+function setup(t, respond) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: base });
+  const sockets = [],
+    received = [],
+    urls = [];
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  const window = new EventTarget();
+  const navigator = { onLine: true };
+  class Socket extends EventTarget {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    readyState = 0;
+    sent = [];
+    constructor(url) {
+      super();
+      this.url = url;
+      sockets.push(this);
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+    send(raw) {
+      assert.equal(this.readyState, 1);
+      this.sent.push(JSON.parse(raw));
+    }
+    receive(payload) {
+      this.onmessage?.({ data: JSON.stringify(payload) });
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.dispatchEvent(new Event("close"));
+      this.onclose?.();
+    }
+  }
+  const globals = {
+    window,
+    document,
+    navigator,
+    WebSocket: Socket,
+    requestAnimationFrame: (f) => setTimeout(f, 16),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (before) Object.defineProperty(globalThis, name, before);
+      else delete globalThis[name];
+    });
+  }
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://test.invalid");
+    const params = url.searchParams;
+    urls.push(url);
+    if (url.pathname === "/api/v3/time") return Response.json({ serverTime: Date.now() });
+    if (respond) return respond(url);
+    if (params.get("kind") === "tickers")
+      return Response.json({ tickers: [quote(params.get("source"))] });
+    return Response.json({ trades: [] });
+  });
+  const price = createCurrentPrice();
+  const disposers = [];
+  let seq = 0;
+  function start(symbol = "BTC") {
+    const connection = subscribeToMarkets((value) => received.push(value), symbol, price);
+    disposers.push(connection.stop);
+    return connection;
+  }
+  const spot = () => sockets.filter((s) => s.url === binanceStream);
+  const tick = (ms) => t.mock.timers.tick(ms);
+  const trade = (symbol, p, at = Date.now()) => ({
+    e: "aggTrade",
+    s: symbol + "USDT",
+    p,
+    q: "1",
+    a: ++seq,
+    T: at,
+    E: at,
+    m: false,
+  });
+  // Release all subscriptions before restoring DOM mocks.
+  function stop() {
+    for (const dispose of disposers.splice(0)) dispose();
+  }
+  return {
+    spot,
+    start,
+    price,
+    sockets,
+    urls,
+    received,
+    window,
+    document,
+    navigator,
+    tick,
+    trade,
+    disposers,
+    stop,
+  };
+}
+
+test("workspace warm-up is single use, can be abandoned, and never runs while offline or hidden", (t) => {
+  const { window, document, navigator, spot, tick } = setup(t);
+  document.hidden = true;
+  warmSpotConnection();
+  document.hidden = false;
+  navigator.onLine = false;
+  warmSpotConnection();
+  assert.equal(spot().length, 0);
+  navigator.onLine = true;
+  warmSpotConnection();
+  warmSpotConnection();
+  assert.equal(spot().length, 1);
+  window.dispatchEvent(new Event("pagehide"));
+  assert.equal(spot()[0].readyState, 3);
+  warmSpotConnection();
+  tick(8000);
+  assert.equal(spot()[1].readyState, 3);
+  warmSpotConnection();
+  spot()[2].open();
+  const active = spotConnection(0);
+  assert.equal(active, spot()[2]);
+  tick(10000);
+  window.dispatchEvent(new Event("pagehide"));
+  assert.equal(active.readyState, 1);
+  assert.equal(active.sent.length, 0);
+  active.close();
+  assert.deepEqual(marketPreloads("/overview", "ETH", 15), [
+    "/api/markets?kind=candles&symbol=ETH&interval=15",
+  ]);
+  assert.equal(marketPreloads("/signal", "ETH", 15).length, 4);
+  assert.deepEqual(marketPreloads("/overview", "INVALID&x", 60), []);
+  assert.deepEqual(marketPreloads("/overview", "ETH", 90), []);
+  assert.deepEqual(marketPreloads("/login", "BTC", 5), []);
+});
+
+test("a warm socket subscribes once, immediately switches pairs, then coalesces rapid changes", async (t) => {
+  const { start, spot, tick, disposers, stop } = setup(t);
+  try {
+    warmSpotConnection();
+    const ws = spot()[0];
+    ws.open();
+    const market = start();
+    await settle();
+    tick(5);
+    assert.equal(spot().length, 1);
+    const initial = ws.sent[0].params;
+    assert.ok(initial.includes("!miniTicker@arr"));
+    assert.deepEqual(
+      initial.filter((s) => s.endsWith("@aggTrade")),
+      ["btcusdt@aggTrade"],
+    );
+    market.select("ETH");
+    tick(1);
+    assert.deepEqual(
+      ws.sent.slice(1).map((m) => [m.method, ...m.params]),
+      [
+        ["SUBSCRIBE", "ethusdt@aggTrade"],
+        ["UNSUBSCRIBE", "btcusdt@aggTrade"],
+      ],
+    );
+    market.select("SOL");
+    market.select("LTC");
+    const symbols = [];
+    disposers.push(observePaperSymbols((set) => symbols.push([...set])));
+    disposers.push(watchPaperPrices(new Set(["AVAX"]), () => {}));
+    await settle();
+    assert.deepEqual(symbols.at(-1), ["AVAX"]);
+    tick(550);
+    assert.equal(ws.sent.length, 3);
+    tick(120);
+    assert.equal(ws.sent.length, 5);
+    assert.deepEqual(ws.sent[3].params, ["ltcusdt@aggTrade", "avaxusdt@aggTrade"]);
+    assert.deepEqual(ws.sent[4].params, ["ethusdt@aggTrade"]);
+    tick(1300);
+    assert.equal(ws.sent.length,5,"unrelated markets never open trade subscriptions");
+    disposers.pop()();
+    await settle();
+    tick(650);
+    assert.equal(ws.sent[5].method, "UNSUBSCRIBE");
+    assert.deepEqual(ws.sent[5].params, ["avaxusdt@aggTrade"]);
+  } finally {
+    stop();
+  }
+});
+
+test("a slower primary snapshot cannot overwrite a print and backups never settle orders", async (t) => {
+  const pending = delay();
+  const { start, spot, sockets, price, tick, received, disposers, stop, trade } = setup(
+    t,
+    async (url) => {
+      const source = url.searchParams.get("source");
+      if (source === "Binance") await pending.promise;
+      return Response.json({ tickers: [quote(source, "BTC", source === "Bybit" ? 101 : 100, base)] });
+    },
+  );
+  try {
+    const prints = [];
+    disposers.push(watchPaperPrices(new Set(["BTC", "ETH"]), (q) => prints.push(q.price)));
+    start();
+    await settle();
+    tick(20);
+    const ws = spot()[0];
+    ws.open();
+    assert.ok(sockets.some((s) => s.url.includes("bybit")));
+    assert.equal(price.get("Bybit", "BTC").price, 101);
+    assert.equal(received.at(-1).displayed.source, "Bybit");
+    assert.equal(prints.length, 0);
+    ws.receive(trade("BTC", 102));
+    ws.receive(trade("BTC", 104));
+    ws.receive(trade("BTC", 103));
+    ws.receive(trade("ETH", 50));
+    ws.receive(trade("BTC", 83, base - 20000));
+    assert.deepEqual(prints, [102, 104, 103, 50]);
+    assert.equal(price.get("Binance", "BTC").price, 103);
+    assert.equal(price.get("Binance", "ETH"), null);
+    pending.resolve();
+    await settle();
+    tick(160);
+    const data = received.at(-1);
+    assert.equal(data.displayed.price, 103);
+    assert.equal(data.status, "live");
+    assert.equal(data.displayed.source, "Binance");
+    assert.equal(data.ranges["BTC-5"].high, 104);
+    assert.equal(data.ranges["BTC-5"].low, 102);
+    assert.deepEqual(prints, [102, 104, 103, 50]);
+  } finally {
+    stop();
+  }
+});
+
+test("a stalled handshake retries once, then resumes immediately after a network change", async (t) => {
+  const { start, spot, price, tick, received, stop, navigator, window, trade } = setup(t);
+  try {
+    start();
+    await settle();
+    tick(4200);
+    assert.equal(spot()[0].readyState, 3);
+    tick(650);
+    assert.equal(spot().length, 2);
+    const old = spot()[1];
+    old.open();
+    old.receive(trade("BTC", 103));
+    tick(170);
+    assert.equal(received.at(-1).status, "live");
+    navigator.onLine = false;
+    window.dispatchEvent(new Event("offline"));
+    assert.equal(received.at(-1).status, "offline");
+    assert.equal(price.get("Binance", "BTC"), null);
+    tick(6000);
+    assert.equal(spot().length, 2);
+    navigator.onLine = true;
+    window.dispatchEvent(new Event("online"));
+    assert.equal(spot().length, 3);
+    const ws = spot()[2];
+    ws.open();
+    ws.receive(trade("BTC", 107));
+    old.receive(trade("BTC", 109));
+    tick(160);
+    assert.equal(price.get("Binance", "BTC").price, 107);
+    assert.equal(received.at(-1).displayed.price, 107);
+    stop();
+    tick(16000);
+    assert.equal(spot().length, 3);
+  } finally {
+    stop();
+  }
+});
+
+test("4h references arrive independently, drop mismatched pairs and reuse fresh groups on return", async (t) => {
+  const slow = delay();
+  const { urls, document, window, tick } = setup(t, async (url) => {
+    const primary = url.searchParams.get("source") === "Binance";
+    if (!primary) await slow.promise;
+    const time = Date.now() - 14400000;
+    const row = (symbol, open = 123) => ({ symbol, open, time });
+    return Response.json({
+      references: primary
+        ? [row("BTC"), row("MOVR"), row("SOL", -3), { ...row("ETH"), time: 1 }]
+        : [row("MOVR"), row("BTC", 999)],
+    });
+  });
+  const feed = createBreadthFeed(),
+    snapshots = [];
+  const show = (opens) => snapshots.push(opens);
+  let cancel = feed(show);
+  try {
+    await settle();
+    assert.equal(urls.length, 2);
+    assert.deepEqual([...snapshots.at(-1).keys()], ["BTC"]);
+    slow.resolve();
+    await settle();
+    assert.deepEqual([...snapshots.at(-1).keys()], ["BTC", "MOVR"]);
+    assert.equal(snapshots.at(-1).get("BTC").open, 123);
+    cancel();
+    snapshots.length = 0;
+    cancel = feed(show);
+    await settle();
+    assert.equal(snapshots.at(-1).size, 2);
+    assert.equal(urls.length, 2);
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    tick(305000);
+    assert.equal(urls.length, 2);
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(snapshots.at(-1).size, 0);
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    assert.equal(urls.length, 4);
+    assert.equal(snapshots.at(-1).size, 2);
+  } finally {
+    cancel();
+  }
+});
+
+test("landing transfers its public connection in either React effect order and never starts the order engine", async (t) => {
+  const { spot, start, tick, stop, price, disposers, trade } = setup(
+    t,
+    async () => new Response(null, { status: 503 }),
+  );
+  const prints = [];
+  try {
+    for (const abortFirst of [true, false]) {
+      const before = spot().length;
+      const controller = new AbortController();
+      disposers.push(watchPaperPrices(new Set(["BTC"]), (q) => prints.push(q.price)));
+      featuredStream(["BTC", "ETH", "SOL", "XRP"], controller.signal, (row) => rememberFeatured([row]));
+      const ws = spot().at(-1);
+      ws.open();
+      assert.equal(ws.sent[0].params.length, 4);
+      ws.receive({
+        e: "24hrTicker",
+        s: "BTCUSDT",
+        c: "102",
+        o: "100",
+        q: "13900",
+        h: "104",
+        l: "92",
+        E: Date.now(),
+      });
+      assert.equal(recentFeatured("BTC", Date.now()).price, 102);
+      warmSpotConnection();
+      if (abortFirst) controller.abort();
+      start();
+      controller.abort();
+      await settle();
+      tick(20);
+      assert.equal(spot().length, before + 1);
+      assert.equal(ws.readyState, 1);
+      assert.equal(price.get("Binance", "BTC").price, 102);
+      assert.deepEqual(prints, []);
+      ws.receive(trade("BTC", 103));
+      assert.deepEqual(prints, [103]);
+      prints.length = 0;
+      assert.equal(price.get("Binance", "BTC").price, 103);
+      stop();
+      tick(5100);
+      assert.equal(ws.readyState, 3);
+      assert.equal(recentFeatured("BTC", Date.now()), undefined);
+    }
+  } finally {
+    stop();
+    rememberFeatured([]);
+  }
+});
+
+test("closed candles, other intervals and archives never change on a fast print", (t) => {
+  const { price, start, spot, stop, trade, tick } = setup(t);
+  try {
+    start();
+    const ws = spot()[0];
+    ws.open();
+    tick(25);
+    const time = Math.floor(Date.now() / 300000) * 300;
+    const last = { time, open: 101, high: 102, low: 98, close: 101, volume: 500, closed: false };
+    const rows = [{ ...last, time: time - 300, closed: true }, last];
+    for (const p of [110, 90, 104]) ws.receive(trade("BTC", p));
+    const print = price.get("Binance", "BTC");
+    const live = applyChartPrint(rows, 5, print.price, print.asOf, print.bounds.get(5));
+    assert.equal(live[0], rows[0]);
+    assert.deepEqual(live.at(-1), { ...last, high: 110, low: 90, close: 104 });
+    assert.equal(last.close, 101);
+    const closed = [{ ...last, closed: true }];
+    for (const offset of [-300000, 300000])
+      assert.equal(applyChartPrint(rows, 5, 104, print.asOf + offset), rows);
+    assert.equal(applyChartPrint(closed, 5, 104, print.asOf), closed);
+    assert.equal(applyChartPrint(rows, 5, NaN, print.asOf), rows);
+    assert.equal(applyChartPrint(rows, 5, 0, print.asOf), rows);
+    assert.equal(applyChartPrint(rows, 5, undefined, undefined), rows);
+    ws.receive(trade("BTC", 130));
+    assert.equal(print.bounds.get(5).high, 110);
+    assert.equal(price.get("Binance", "BTC").bounds.get(5).high, 130);
+  } finally {
+    stop();
+  }
+});
+
+test("same-millisecond late messages cannot rewind the chart or trigger a second paper fill", async (t) => {
+  const { start, spot, price, disposers, stop, trade, tick, document, window, navigator } = setup(t);
+  try {
+    const fills = [];
+    disposers.push(watchPaperPrices(new Set(["BTC"]), (q) => fills.push(q.price)));
+    start();
+    await settle();
+    tick(20);
+    const ws = spot()[0];
+    ws.open();
+    fills.length = 0;
+    ws.receive({ ...trade("BTC", 100), a: 99 });
+    ws.receive({ ...trade("BTC", 101), a: 100 });
+    ws.receive({ ...trade("BTC", 100), a: 99 });
+    assert.equal(price.get("Binance", "BTC").price, 101);
+    assert.deepEqual(fills, [100, 101]);
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    navigator.onLine = false;
+    window.dispatchEvent(new Event("offline"));
+    assert.equal(ws.readyState, 3);
+    assert.equal(price.get("Binance", "BTC"), null);
+    navigator.onLine = true;
+    window.dispatchEvent(new Event("online"));
+    assert.equal(spot().length, 2);
+    const next = spot()[1];
+    next.open();
+    next.receive({ ...trade("BTC", 102), a: 101 });
+    assert.equal(fills.at(-1), 102);
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(spot().length, 2);
+  } finally {
+    stop();
+  }
+});
+
+function liveBar(symbol = "BTC", minutes = 5, stamp = base) {
+  const step = minutes * 60000;
+  const start = stamp - (stamp % step);
+  return {
+    e: "kline",
+    E: stamp,
+    s: symbol + "USDT",
+    k: {
+      s: symbol + "USDT",
+      i: minutes + "m",
+      t: start,
+      T: start + step - 1,
+      x: false,
+      o: "100",
+      h: "102",
+      l: "97",
+      c: "101",
+      v: "42",
+    },
+  };
+}
+
+test("live candle packets are UTC-aligned, specific to one chart and cumulative", () => {
+  const msg = liveBar();
+  const live = readLiveCandle(msg, "BTC", 5, base);
+  assert.equal(live.bar.volume, 42);
+  assert.equal(live.bar.closed, false);
+  for (const changes of [
+    { t: msg.k.t + 1 },
+    { T: msg.k.T + 1 },
+    { s: "ETHUSDT" },
+    { i: "15m" },
+    { v: "" },
+    { v: -1 },
+    { x: true },
+    { x: 1 },
+    { l: 104 },
+    { c: "Infinity" },
+  ]) {
+    assert.equal(readLiveCandle({ ...msg, k: { ...msg.k, ...changes } }, "BTC", 5, base), undefined);
+  }
+  assert.equal(readLiveCandle(msg, "BTC", 5, base + 11000), undefined);
+  assert.equal(readLiveCandle(msg, "ETH", 5, base), undefined);
+  const last = { ...live.bar, volume: 12 };
+  const rows = [last];
+  const next = mergeLiveCandle(rows, live.bar, 5);
+  assert.equal(next.at(-1).volume, 42);
+  assert.equal(rows.at(-1).volume, 12);
+  assert.equal(mergeLiveCandle(next, live.bar, 5), next);
+  assert.equal(mergeLiveCandle(next, last, 5), next);
+  const following = { ...live.bar, time: live.bar.time + 300 };
+  assert.equal(mergeLiveCandle(next, following, 5), next, "requires prior close");
+  const close = msg.k.T + 1;
+  const closed = readLiveCandle({ ...msg, E: close, k: { ...msg.k, x: true } }, "BTC", 5, close);
+  const completed = mergeLiveCandle(next, closed.bar, 5);
+  assert.equal(completed.at(-1).closed, true);
+  assert.equal(mergeLiveCandle(completed, live.bar, 5), completed);
+  assert.equal(
+    mergeLiveCandle(completed, { ...following, time: following.time + 300 }, 5),
+    completed,
+    "no gaps",
+  );
+  assert.equal(mergeLiveCandle(completed, following, 5).length, 2);
+});
+
+test("the chosen candle and trades share one socket and rapid switches drop old candle messages", async (t) => {
+  const { start, spot, tick, disposers, stop, document } = setup(t);
+  try {
+    const market = start();
+    const seen = [],
+      fills = [];
+    const first = market.watchChart("BTC", 5, (c) => seen.push(c.bar.volume));
+    const ws = spot()[0];
+    ws.open();
+    await settle();
+    tick(5);
+    assert.equal(ws.sent.length, 1);
+    assert.ok(ws.sent[0].params.includes("btcusdt@kline_5m"));
+    disposers.push(watchPaperPrices(new Set(["BTC"]), (q) => fills.push(q)));
+    ws.receive(liveBar());
+    assert.deepEqual(seen, [42]);
+    assert.deepEqual(fills, []);
+    document.hidden = true;
+    ws.receive(liveBar());
+    document.hidden = false;
+    first();
+    market.select("ETH");
+    market.watchChart("ETH", 5, () => assert.fail("superseded chart"));
+    const detach = market.watchChart("ETH", 15, (c) => seen.push(c.bar.volume));
+    tick(10);
+    assert.equal(spot().length, 1);
+    assert.ok(ws.sent.some((s) => s.method === "UNSUBSCRIBE" && s.params.includes("btcusdt@kline_5m")));
+    assert.ok(ws.sent.some((s) => s.method === "SUBSCRIBE" && s.params.includes("ethusdt@kline_15m")));
+    ws.receive(liveBar());
+    ws.receive(liveBar("ETH", 5));
+    ws.receive(liveBar("ETH", 15));
+    assert.deepEqual(seen, [42, 42]);
+    detach();
+    tick(700);
+    assert.ok(ws.sent.at(-1).params.includes("ethusdt@kline_15m"));
+    ws.receive(liveBar("ETH", 15));
+    assert.equal(seen.length, 2);
+  } finally {
+    stop();
+  }
+});
+
+test("a slow download spanning a boundary cannot reopen a final bar or discard the next live bar", () => {
+  const prior = { time: 300, open: 104, high: 108, low: 99, close: 100, volume: 70, closed: true };
+  const provisional = { ...prior, time: 600, open: 100, volume: 3, closed: false };
+  const closed = { ...provisional, volume: 23, close: 107, closed: true, streamAsOf: 900001 };
+  const active = { ...provisional, time: 900, open: 107, volume: 4, close: 108, streamAsOf: 902001 };
+  const correction = { ...prior, high: 110 };
+  const snapshot = [correction, provisional];
+  const expected = [correction, closed, active];
+  assert.deepEqual(reconcileLiveChart(snapshot, [prior, closed, active], 5), expected);
+  assert.deepEqual(
+    reconcileLiveChart(
+      snapshot,
+      [],
+      5,
+      { bar: active, stamp: active.streamAsOf },
+      { bar: closed, stamp: closed.streamAsOf },
+    ),
+    expected,
+  );
+  assert.deepEqual(reconcileLiveChart(snapshot, [prior, closed], 5), [correction, closed]);
+  assert.deepEqual(
+    reconcileLiveChart(snapshot, [prior, provisional], 5, { bar: active, stamp: active.streamAsOf }),
+    snapshot,
+  );
+  assert.deepEqual(reconcileLiveChart([correction], expected, 5), expected);
+  const repaired = { ...closed, volume: 25, closed: true, streamAsOf: undefined };
+  const next = [correction, repaired, { ...active, volume: 8, streamAsOf: undefined }];
+  assert.deepEqual(reconcileLiveChart(next, expected, 5), next);
+  assert.equal(applyChartPrint(expected, 5, 99, 902000), expected);
+  assert.equal(applyChartPrint(expected, 5, 106, 902002).at(-1).close, 106);
+  assert.equal(mergeLiveCandle(expected, { ...active, volume: 8, streamAsOf: 901999 }, 5), expected);
+});
+
+test("sparse dashboard prices and a 100-print burst stay within the local update budget without losing fills", async t=>{
+ const {start,spot,trade,price,tick,stop,received,disposers,document}=setup(t,url=>{
+   const provider=url.searchParams.get("source");
+   return Response.json({tickers:["BTC","ETH"].map(s=>quote(provider,s))});
+ });
+ try{
+  const prints=[],visible=[];
+  disposers.push(watchPaperPrices(new Set(["BTC","ETH"]),q=>prints.push(q.price)));
+  disposers.push(price.subscribePrice(()=>visible.push(price.get("Binance","BTC")?.price)));
+  start();
+  await settle();tick(18);
+  const ws=spot()[0];ws.open();prints.length=0;visible.length=0;
+  const before=received.at(-1);
+  ws.receive(trade("ETH",101));
+  for(let i=0;i<75;i++)tick(1);
+  assert.equal(received.at(-1).display.find(q=>q.symbol==="ETH").price,101);
+  assert.equal(before.display.find(q=>q.symbol==="ETH").price,100);
+  ws.receive(trade("BTC",103));
+  await Promise.resolve();
+  assert.equal(visible.at(-1),103);
+  const values=Array.from({length:100},(_,i)=>i===25?90:100+i/100);
+  for(const p of values)ws.receive(trade("BTC",p));
+  assert.deepEqual(prints,[101,103,...values]);
+  assert.equal(price.get("Binance","BTC").price,values.at(-1));
+  assert.equal(visible.length,1);
+  for(let i=0;i<75;i++)tick(1);
+  assert.equal(visible.at(-1),values.at(-1));
+  assert.equal(received.at(-1).displayed.price,values.at(-1));
+  assert.equal(received.at(-1).display.find(q=>q.symbol==="BTC").price,values.at(-1));
+  document.hidden=true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  const paints=visible.length, updates=received.length;
+  ws.receive(trade("BTC",98));tick(500);
+  assert.equal(prints.at(-1),98);assert.equal(visible.length,paints);
+  assert.equal(received.length,updates);
+  document.hidden=false;document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(received.at(-1).displayed.price,98);
+  ws.receive(trade("BTC",107));stop();
+  const last=received.length;
+  tick(600);
+  assert.equal(received.length,last);
+ } finally {stop()}
+});

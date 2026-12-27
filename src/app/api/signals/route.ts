@@ -1,14 +1,19 @@
 import { SYMBOLS } from "@/lib/market";
-import { dominance, openInterest } from "@/lib/signalSources";
+import { dominance, preferredInterest } from "@/lib/signalSources";
 
 export async function GET(request: Request) {
-  const symbol = (new URL(request.url).searchParams.get("symbol") ?? "BTC").toUpperCase();
-  if (!SYMBOLS.includes(symbol)) {
-    return Response.json({ error: "Unknown market symbol" }, { status: 400 });
+  const params = new URL(request.url).searchParams;
+  const symbol = (params.get("symbol") ?? "BTC").toUpperCase();
+  const part = params.get("part");
+  if (!SYMBOLS.includes(symbol) || (part !== null && part !== "oi" && part !== "dominance")) {
+    return Response.json({ error: "Unknown market or signal data" }, { status: 400 });
   }
-  const [marketShare, oi] = await Promise.all([dominance(), openInterest(symbol)]);
-  // Either provider can be temporarily unavailable or omit an instrument.
-  // Null keeps an unavailable observation distinct from a real zero change.
+  // Keep the combined endpoint for existing callers. The workspace can render
+  // open interest independently of the slower, global dominance snapshot.
+  const [marketShare, oi] = await Promise.all([
+    part === "oi" ? null : dominance(),
+    part === "dominance" ? null : preferredInterest(symbol),
+  ]);
   return Response.json(
     { symbol, dominance: marketShare, oi },
     {

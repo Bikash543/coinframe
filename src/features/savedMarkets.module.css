@@ -1,0 +1,208 @@
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 40px 16px;
+  text-align: center;
+}
+.empty > svg,
+.empty button {
+  color: var(--blue);
+}
+.empty h2 {
+  font-size: 16px;
+}
+.empty p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.coverage::before {
+  content: " · ";
+}
+.panel :global(.watch-actions) button {
+  flex: none;
+}
+.panel :global(.filters) {
+  padding-top: 14px;
+}
+.panel details {
+  margin-top: 0;
+}
+.panel details p {
+  margin-block: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.panel details button {
+  min-height: 34px;
+}
+.results,
+.sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 19px 12px;
+  font-size: 12px;
+  color: var(--body);
+}
+.results button {
+  min-height: 28px;
+}
+.identity {
+  text-align: left;
+}
+.identity small {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-left: 7px;
+}
+.source,
+.time,
+.label {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 460;
+  line-height: 1.45;
+}
+.label,
+.sort {
+  display: none;
+}
+.panel th button {
+  min-height: 24px;
+}
+.panel th[aria-sort="descending"] button,
+.panel th[aria-sort="ascending"] button {
+  color: var(--blue);
+}
+
+@container (max-width: 1040px) {
+  .identity small {
+    display: none;
+  }
+}
+
+@container (max-width: 870px) {
+  .sort,
+  .sort label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .sort {
+    padding-block: 8px;
+    border-block: 1px solid var(--line);
+    background: var(--field);
+  }
+  .sort :global(.control) {
+    padding-inline: 7px;
+  }
+  .panel table,
+  .panel tbody {
+    display: block;
+  }
+  .panel thead {
+    display: none;
+  }
+  .panel tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 25%;
+    align-items: center;
+    padding: 12px 13px;
+    gap: 9px 6px;
+  }
+  .panel tr + tr {
+    border-top: 1px solid var(--line);
+  }
+  .panel tr:hover,
+  .panel tr:focus-within {
+    background: var(--hover);
+  }
+  .panel :global(.table-scroll) tbody tr td:nth-child(n) {
+    position: static;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    background: transparent;
+  }
+  .panel tbody tr td:nth-child(2),
+  .panel tbody tr td:nth-child(5) {
+    text-align: center;
+  }
+  .panel tbody tr td:nth-child(4) {
+    text-align: left;
+  }
+  .panel tbody tr td:nth-child(n + 4) {
+    font-size: 12px;
+    color: var(--body);
+  }
+  .panel :global(.asset-name) {
+    min-width: 0;
+  }
+  .panel :global(.fav) {
+    flex: none;
+  }
+  .label {
+    display: block;
+  }
+}
+
+@container (max-width: 550px) {
+  .panel [data-long] :global(.coin) {
+    display: none;
+  }
+  .panel :global(.filter-grid) label {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 114px;
+  }
+  .sort,
+  .results,
+  .panel :global(.pager) {
+    padding-inline: 13px;
+  }
+  .panel :global(.pager) {
+    flex-wrap: wrap;
+  }
+}
+
+@container (max-width: 365px) {
+  .coverage {
+    display: block;
+  }
+  .coverage::before {
+    content: none;
+  }
+  .panel tr {
+    padding-inline: 8px;
+    column-gap: 4px;
+  }
+  .sort,
+  .sort label {
+    gap: 4px;
+  }
+}
+
+@container (max-width: 325px) {
+  .panel :global(.asset-name) :global(.coin) {
+    display: none;
+  }
+  .panel tbody tr td:nth-child(2),
+  .panel tbody tr td:nth-child(n + 4) {
+    font-size: 11px;
+  }
+  .panel [data-long] b {
+    font-size: 10.5px;
+    letter-spacing: -0.045em;
+  }
+}

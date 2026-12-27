@@ -10,6 +10,30 @@
   margin: 12px 18px 0;
   text-align: center;
 }
+.fallback {
+  display: grid;
+  place-items: center;
+  min-height: 108px;
+  padding: 16px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--muted);
+}
+.contract .row,
+.contract h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .contract button:disabled svg {
+    animation: refresh 1.2s linear infinite;
+  }
+}
+@keyframes refresh {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .contract button:global(.control) {
   min-width: 106px;
 }
@@ -22,7 +46,7 @@
 }
 .metrics {
   gap: 0;
-  padding: 16px 0;
+  padding: 14px 0;
 }
 .metric {
   padding-inline: 18px;
@@ -33,7 +57,7 @@
 }
 .card,
 .note {
-  padding: 16px 18px;
+  padding: 14px 18px;
   min-width: 0;
 }
 .metric,
@@ -92,6 +116,9 @@
   font-size: 12px;
   gap: 6px;
   font-weight: 570;
+  background: var(--soft);
+  border-radius: 5px;
+  padding: 2px 7px;
 }
 .state:before {
   content: "";
@@ -102,6 +129,7 @@
 }
 .state[data-live="true"] {
   color: var(--green);
+  background: var(--gain-soft, #e4f7ef);
 }
 .pair {
   grid-template-columns: minmax(0, 1.55fr) minmax(345px, 1fr);
@@ -196,7 +224,11 @@
 }
 .bucket:hover,
 .bucket[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--blue) 11%, transparent);
+  background-color: color-mix(in srgb, var(--blue) 11%, transparent);
+}
+.bucket:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--blue);
 }
 .bucket i,
 .bucket b,
@@ -209,11 +241,11 @@
 }
 .bucket i {
   bottom: 50%;
-  background: #ed536b;
+  background: var(--red);
 }
 .bucket b {
   top: 50%;
-  background: #0db388;
+  background: var(--green);
 }
 .noVolume {
   position: absolute;
@@ -314,15 +346,24 @@
   }
   .contract .row {
     display: grid;
-    grid-template-columns: auto auto;
+    grid-template-columns: auto 1fr;
+    justify-items: start;
     gap: 4px 7px;
   }
   .row h2 {
     grid-column: 1/-1;
   }
+  .contract > .heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
   .contract button:global(.control) {
-    min-width: 0;
+    min-width: 36px;
+    min-height: 36px;
     padding-inline: 8px;
+  }
+  .contract button:global(.control) span {
+    display: none;
   }
   .amounts b {
     font-size: 15px;

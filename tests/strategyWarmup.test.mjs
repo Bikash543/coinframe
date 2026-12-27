@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseStrategy } from "../src/features/strategyText.ts";
-import { strategyWarmup } from "../src/features/strategyWarmup.ts";
+import { historyLookback, strategyWarmup } from "../src/features/strategyWarmup.ts";
 import { dayTime, day } from "../src/features/testWindow.ts";
 
 const archive = dayTime("2025-12-01");
@@ -73,4 +73,15 @@ test("exit signals can first use the entry fill candle", () => {
   assert.match(check(text, 2), /last candle/);
   assert.match(check("Buy when close > EMA(3). Exit when close < 1.", 4), /last candle/);
   assert.match(check("Buy when close > 1. Exit when close < SMA(3).", 4), /Exit.*1 more candle/);
+});
+
+test("reduce history downloads only when all strategy conditions have finite windows", () => {
+  const lookback = text => historyLookback(parseStrategy(text));
+  assert.equal(lookback("Buy when high > open and low < close."), 0);
+  assert.equal(lookback("Buy when close > SMA(20)."), 19);
+  assert.equal(lookback("Buy when close crosses above SMA(20)."), 20);
+  assert.equal(lookback("Buy when close crosses above highest(20)."), 21);
+  assert.equal(lookback("Buy when close > SMA(7) or volume > volumeSMA(40). Exit when close < lowest(50)."), 50);
+  for(const indicator of ["EMA(8)", "ATR(14)", "RSI(14)"])
+    assert.equal(lookback("Buy when close > 1. Exit when "+indicator+" < 20."), 2500);
 });

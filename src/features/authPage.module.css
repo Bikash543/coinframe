@@ -22,12 +22,24 @@
   margin-right: auto;
   color: var(--ink);
 }
+.header :global(.theme-switch.icon-button) {
+  width: 40px;
+  height: 40px;
+}
+.header > a,
+.footer a,
+.switchMode a,
+.browse {
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+}
 .header > a:not(:first-child):hover,
 .footer a:hover {
   color: var(--blue);
 }
 .footer {
-  padding-block: 22px;
+  padding-block: 10px;
   justify-content: space-between;
   border-top: 1px solid var(--line);
   font-size: 13px;
@@ -39,7 +51,7 @@
   grid-template-columns: 1fr 1.2fr;
   align-items: center;
   column-gap: clamp(54px, 7vw, 110px);
-  padding-block: 48px;
+  padding-block: 32px;
 }
 .form {
   width: min(100%, 396px);
@@ -62,7 +74,7 @@
 }
 .switchMode {
   border-top: 1px solid var(--line);
-  padding-top: 21px;
+  padding-top: 10px;
   text-align: center;
 }
 .switchMode a,
@@ -70,28 +82,28 @@
   color: var(--blue);
   font-weight: 600;
 }
-.switchMode a:hover,
+.switchMode a,
 .browse:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 .market {
   display: grid;
-  align-items: center;
   min-height: 490px;
   min-width: 0;
   border-left: 1px solid var(--line);
-  padding: 36px 0 36px clamp(54px, 7vw, 110px);
+  padding: 20px 0 20px clamp(54px, 7vw, 110px);
 }
 .marketBody {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto auto;
   width: 100%;
   max-width: 480px;
   margin-inline: auto;
   font-variant-numeric: tabular-nums;
 }
 .marketTitle,
-.quote,
-.browse {
+.quote {
   display: flex;
   align-items: center;
 }
@@ -126,6 +138,7 @@
   font-size: 13px;
 }
 .chart {
+  align-self: center;
   width: 100%;
   color: var(--line);
 }
@@ -146,12 +159,14 @@
   color: var(--ink);
 }
 .browse {
-  margin-top: 27px;
+  margin-top: 16px;
   width: fit-content;
   gap: 6px;
 }
 .message {
-  margin: 32px 0;
+  /* Reserve the quote, chart and stats rows while prices load. */
+  grid-row: 2 / 5;
+  align-self: center;
   color: var(--body);
   line-height: 1.6;
 }
@@ -182,6 +197,11 @@
   }
   .header {
     gap: 10px;
+  }
+}
+@media (max-height: 700px) {
+  .body {
+    padding-block: 16px;
   }
 }
 @media (max-width: 300px) {

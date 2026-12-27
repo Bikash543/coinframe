@@ -46,7 +46,7 @@
   margin-top: 9px;
 }
 .rail .nav-item[aria-current="page"] {
-  box-shadow: inset 3px 0 0 #3887f9;
+  box-shadow: inset 3px 0 0 #e7ad4d;
 }
 .rail .brand {
   padding-inline: 9px;
@@ -71,7 +71,7 @@
   right: -7px;
   min-width: 16px;
   color: white;
-  background: #1168d9;
+  background: var(--action);
   border-radius: 20px;
   font-size: 10px;
   line-height: 16px;
@@ -102,6 +102,9 @@
 }
 #main {
   scroll-margin-top: var(--bar);
+}
+.market-grid .chart-panel {
+  scroll-margin-top: calc(var(--bar) + var(--gap));
 }
 @media (min-width: 1101px) {
   .shell {
@@ -270,10 +273,11 @@
 
 /* A consistent navigation surface for the market and trading workspaces. */
 .shell .rail {
-  background: #0b172b;
-  color: #e8f0ff;
+  background: #0d0d0f;
+  box-shadow: inset -1px 0 #27272a;
+  color: #fff9ef;
   border: 0;
-  scrollbar-color: #314868 transparent;
+  scrollbar-color: #494642 transparent;
 }
 .shell .rail .brand {
   color: #fff;
@@ -289,48 +293,48 @@
   padding-inline: 11px;
 }
 .shell .rail .nav-label {
-  color: #94a8c6;
+  color: #a8a69f;
 }
 .shell .rail .nav-item {
-  color: #d2ddee;
+  color: #dddcd8;
   border-radius: 6px;
   font-weight: 490;
   gap: 12px;
 }
 .shell .rail .nav-item svg {
-  color: #99b0cf;
+  color: #adaba6;
 }
 .shell .rail .nav-item:hover,
 .shell .rail .nav-item:focus-visible {
-  background: #182b48;
+  background: #28282b;
   color: white;
 }
 .shell .rail .nav-item[aria-current="page"] {
-  background: #1b3967;
+  background: #403320;
   color: #fff;
-  box-shadow: inset 3px 0 #5da4ff;
+  box-shadow: inset 3px 0 #f7bf5c;
   font-weight: 610;
 }
 .shell .rail .nav-item[aria-current="page"] svg {
-  color: #86bbff;
+  color: #ffcd73;
 }
 .shell .rail .count {
-  background: #213654;
-  color: #c8e0ff;
+  background: #343331;
+  color: #ffdfad;
 }
 .shell .rail .source-block,
 .shell[data-compact="true"] .rail .navigation-group + .navigation-group {
-  border-color: #21334f;
+  border-color: #353432;
 }
 .shell .rail .source-block svg {
-  color: #7db8ff;
+  color: #e4b666;
 }
 .shell .rail .source-block span {
-  color: #aabbcf;
+  color: #c2beb6;
 }
 .shell .rail .nav-item:focus-visible,
 .shell .rail .brand:focus-visible {
-  outline: 2px solid #a5ceff;
+  outline: 2px solid #ffda92;
 }
 .shell .navigation-group:first-child {
   margin-top: 10px;
@@ -678,7 +682,7 @@
   }
 }
 .shell .rail .source-block strong {
-  color: #ebf2ff;
+  color: #faf6ed;
 }
 .shell[data-page="watchlist"] .table-panel {
   container-type: inline-size;
@@ -750,3 +754,58 @@
     font-size: 10.5px;
   }
 }
+
+/* The first two destinations stay visible. A collapsed group still shows
+   the current page. Compact desktop mode exposes every destination as an icon. */
+.workspace-nav .nav-section { padding: 7px 0; }
+.workspace-nav .nav-section + .nav-section { border-top: 1px solid #ffffff13; }
+.workspace-nav .nav-fold {
+  display: flex; width: 100%; align-items: center; justify-content: space-between;
+  border-radius: 5px; padding: 7px 10px; color: #aaa9a6;
+  font-size: 10.5px; font-weight: 640; letter-spacing: 0.085em; text-transform: uppercase;
+}
+.workspace-nav .nav-fold:hover, .workspace-nav .nav-fold:focus-visible {
+  background: #ffffff0b; color: #ffcd73;
+}
+.workspace-nav .nav-fold:focus-visible {outline-color:#ffcd73;}
+.workspace-nav .nav-fold[aria-expanded=false] svg {transform:rotate(-90deg);}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-nav .nav-fold svg {transition: transform .18s ease;}
+}
+.shell .rail .workspace-nav .nav-item {padding-block: 7px; gap:10px; margin-top:1px;}
+.shell .rail .workspace-nav .nav-item + .nav-item {margin-top:2px;}
+.shell .rail .nav-item svg[aria-label="Login required"] {color:#939189;}
+.shell .rail .rail-base {padding-top:6px;}
+@media (min-width:1101px) and (max-height:870px) {
+  .workspace-nav .nav-section {padding:4px 0;}
+  .workspace-nav .nav-fold {padding:5px 10px;}
+  .shell .rail .workspace-nav .nav-item {padding-block:5px;}
+}
+@media (min-width:1101px) {
+  .shell[data-compact="true"] .workspace-nav .nav-section {padding-block:7px;}
+  .shell[data-compact="true"] .rail .workspace-nav .nav-item {padding:8px 0;}
+}
+.popup .workspace-nav .nav-fold {
+  padding:9px 8px; font-size:11px; color:var(--muted);
+}
+.popup .workspace-nav .nav-fold:hover {background:var(--soft); color:var(--blue);}
+.popup .workspace-nav .nav-section + .nav-section {border-color:var(--line);}
+.popup .workspace-nav .nav-pages {display:grid;grid-template-columns:1fr 1fr; gap:2px 6px;}
+.popup .workspace-nav .nav-item {font-size:12px; padding:10px 8px; min-height:42px; gap:7px;}
+.popup .workspace-nav .nav-item svg {flex:none;}
+@media (max-width:410px) {
+  .popup .workspace-nav .nav-item {padding:8px 5px; gap:5px;}
+  .popup .workspace-nav .nav-item .ml-auto {display:none;}
+}
+
+.results .tool-symbol {
+  display:grid;
+  place-items:center;
+  color:var(--blue);
+  background:var(--accent-soft);
+  border-radius:6px;
+  width:24px;
+  height:24px;
+  flex-shrink:0;
+}
+.results .tool-symbol ~ strong {margin-left:auto;color:var(--blue)}

@@ -1,0 +1,71 @@
+{
+  "model": "scalp-4",
+  "start": "2026-09-01",
+  "through": "2026-11-30",
+  "byRatio": {
+    "2": {
+      "all": {
+        "count": 52902,
+        "hits": 13468,
+        "unresolved": 36,
+        "mean": -0.129503,
+        "medianMinutes": 45,
+        "markets": 36,
+        "largest": "NEAR",
+        "largestCount": 1687
+      },
+      "focused": {
+        "count": 1418,
+        "hits": 378,
+        "unresolved": 3,
+        "mean": -0.133476,
+        "medianMinutes": 20,
+        "markets": 36,
+        "largest": "BCH",
+        "largestCount": 65
+      },
+      "selective": {
+        "count": 535,
+        "hits": 158,
+        "unresolved": 0,
+        "mean": -0.088771,
+        "medianMinutes": 295,
+        "markets": 22,
+        "largest": "TRX",
+        "largestCount": 190
+      }
+    },
+    "3": {
+      "all": {
+        "count": 52877,
+        "hits": 10285,
+        "unresolved": 61,
+        "mean": -0.123235,
+        "medianMinutes": 55,
+        "markets": 36,
+        "largest": "NEAR",
+        "largestCount": 1686
+      },
+      "focused": {
+        "count": 1418,
+        "hits": 272,
+        "unresolved": 3,
+        "mean": -0.161967,
+        "medianMinutes": 25,
+        "markets": 36,
+        "largest": "BCH",
+        "largestCount": 65
+      },
+      "selective": {
+        "count": 535,
+        "hits": 131,
+        "unresolved": 0,
+        "mean": -0.042521,
+        "medianMinutes": 340,
+        "markets": 22,
+        "largest": "TRX",
+        "largestCount": 190
+      }
+    }
+  }
+}

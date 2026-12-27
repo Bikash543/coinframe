@@ -12,7 +12,8 @@
   gap: 8px;
 }
 .top {
-  gap: 20px;
+  gap: 8px 18px;
+  flex-wrap: wrap;
 }
 .top h2 {
   font-size: 17px;
@@ -58,9 +59,34 @@
 .meta > span:first-child {
   margin-right: auto;
 }
+.meta strong,
+.hint strong,
+.notice strong {
+  color: var(--ink);
+}
+.meta strong {
+  font-size: 13px;
+}
+.notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 13px;
+  font-size: 12px;
+  color: var(--body);
+  background: var(--soft);
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: 6px;
+}
+.notice button {
+  margin-left: auto;
+  min-height: 26px;
+}
 .progress {
   background: var(--line);
-  height: 2px;
+  height: 3px;
+  border-radius: 3px;
   overflow: hidden;
 }
 .progress span {
@@ -68,8 +94,10 @@
   height: 100%;
   background: var(--blue);
 }
-.progress[aria-valuenow="500"] span {
-  background: var(--line);
+@media (prefers-reduced-motion: no-preference) {
+  .progress span {
+    transition: width 0.18s ease;
+  }
 }
 .sides {
   display: grid;
@@ -264,11 +292,24 @@
   margin-left: auto;
   color: var(--muted);
 }
+.scope {
+  display: flex;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.scope b {
+  color: var(--blue);
+  background: var(--accent-soft);
+  padding: 3px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
 .match small {
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
-@container (max-width:725px) {
+@container (max-width:860px) {
   .tools > span {
     flex-basis: 100%;
   }
@@ -279,6 +320,34 @@
   .filter {
     order: 3;
     flex-basis: 100%;
+  }
+}
+@container (max-width:530px) {
+  .notice {
+    gap: 4px 10px;
+    padding: 8px;
+  }
+  .notice strong {
+    flex-basis: 100%;
+  }
+  .notice button {
+    margin-left: 0;
+    min-height: 32px;
+  }
+  .tools label {
+    min-height: 32px;
+  }
+  .filter {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filter button {
+    min-height: 36px;
+    padding: 4px 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    text-align: left;
   }
 }
 @container (max-width:410px) {

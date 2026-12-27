@@ -15,7 +15,7 @@ const unpack = promisify(gunzip);
 const local = candleCache(2, 2, 6 * 3600_000);
 const monthly = candleCache(24, 6, 6 * 3600_000);
 
-export async function loadArchive(symbol: string, start: number, end: number, minutes: number) {
+export async function loadArchive(symbol: string, start: number, end: number, minutes: number, prior=2500) {
   if (!/^[A-Z0-9]{1,20}$/.test(symbol) || !Object.hasOwn(archives, symbol))
     throw new HistoryError("Choose a supported history market.");
   if (Object.hasOwn(bundled, symbol)) {
@@ -30,7 +30,7 @@ export async function loadArchive(symbol: string, start: number, end: number, mi
   }
 
   // The caller has already verified the account and authorized the requested date range.
-  const months = historyMonths(archives[symbol as HistorySymbol], start, end, minutes);
+  const months = historyMonths(archives[symbol as HistorySymbol], start, end, minutes, prior);
   const rows: Candle[] = [];
   const deadline = Date.now() + 24000;
   for (let i = 0; i < months.length; i += 3) {

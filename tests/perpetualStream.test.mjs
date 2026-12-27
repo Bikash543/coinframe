@@ -4,6 +4,7 @@ import {
   liquidationChannel,
   tickerChannel,
   staleAfter,
+  perpetualQuote,
   updatePerpetual,
 } from "../src/lib/perpetualStream.ts";
 
@@ -121,4 +122,18 @@ test("unrelated, stale, malformed and future messages cannot mark the feed live"
     message("futures.trades", [order]),
   ])
     assert.equal(apply(frame), subscribed);
+});
+
+test("cross-settlement and late WebSocket snapshots never replace a fresher funding rate",()=>{
+  const feed={...initial,status:"live",ticker:{time:now-1000,rate:0.02,mark:98,index:99}};
+  const old={asOf:now-3000,next:now,intervalHours:1};
+  const current={asOf:now+10,next:now+3600000,intervalHours:1};
+  assert.equal(perpetualQuote(feed,old,now-200),feed.ticker);
+  assert.equal(perpetualQuote(feed,old,now+200),null);
+  assert.equal(perpetualQuote(feed,current,now+200),null);
+  feed.ticker={...feed.ticker,time:now+100};
+  assert.equal(perpetualQuote(feed,current,now+200),feed.ticker);
+  assert.equal(perpetualQuote(feed,old,now+200),feed.ticker);
+  assert.equal(perpetualQuote(feed,current,now+22000),null);
+  assert.equal(perpetualQuote({...feed,status:"offline"},current,now+200),null);
 });

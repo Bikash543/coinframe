@@ -1,3 +1,4 @@
+import { exchangeGet } from "../../../lib/exchangeHttp.mjs";
 import { isRow, SYMBOLS, venue } from "@/lib/market";
 import { publicFeedCache } from "@/lib/publicFeedCache";
 
@@ -37,11 +38,7 @@ async function read(contract: string, history = false): Promise<unknown> {
   const path = history
     ? "fundingRate?symbol=" + contract + "&limit=" + limit
     : "premiumIndex?symbol=" + contract;
-  const response = await fetch(root + path, {
-    cache: "no-store",
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-  });
+  const response = await exchangeGet(root + path, 5000);
   if (
     response.status === 429 ||
     response.status === 418 ||
@@ -56,7 +53,10 @@ async function read(contract: string, history = false): Promise<unknown> {
     cooldown = Math.max(cooldown, Date.now() + Math.max(5000, delay));
   }
   if (response.status === 400 && (await response.json())?.code === -1121) throw unsupported;
-  if (!response.ok) throw unavailable;
+  if (!response.ok) {
+    if (!response.bodyUsed) void response.body?.cancel().catch(() => {});
+    throw unavailable;
+  }
   return response.json();
 }
 

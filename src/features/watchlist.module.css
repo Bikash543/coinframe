@@ -69,3 +69,40 @@
     margin: 10px 13px;
   }
 }
+
+.syncRow[data-state="synced"] > span {
+  color: var(--green);
+  background: var(--gain-soft, #e8f9f2);
+}
+.syncRow:is([data-state="offline"], [data-state="delayed"], [data-state="temporary"]) > span {
+  color: var(--amber, #815100);
+  background: var(--amber-soft, #fff6e1);
+}
+.syncRow p:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.syncRow button {
+  min-height: 40px;
+}
+@media (max-width: 420px) {
+  .syncRow[data-state="delayed"] {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+  .syncRow button {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .syncRow[data-state="syncing"] svg {
+    animation: watchlistSync 1.4s linear infinite;
+  }
+}
+@keyframes watchlistSync {
+  to {
+    transform: rotate(1turn);
+  }
+}

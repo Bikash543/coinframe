@@ -20,15 +20,54 @@ type Market = {
 const valid = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
 const accountShare = (ratio: number) => 100 * (ratio / (1 + ratio));
 
-function marketWindow(
-  symbol: string,
-  points: Map<number, DerivativePoint>,
-  through: number,
-  minutes: Period,
-): Market | null {
-  const start = through - minutes * minute,
-    before = points.get(start),
-    last = points.get(through);
+// Indexed by minutes before the latest close. A missing minute is undefined,
+// a disputed minute stays null even if another copy arrives later.
+type Rows = (DerivativePoint | null | undefined)[];
+function sameMinute(a: Rows[number], b: Rows[number]) {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.longs === b.longs &&
+      a.shorts === b.shorts &&
+      a.buySize === b.buySize &&
+      a.sellSize === b.sellSize &&
+      a.ratio === b.ratio &&
+      a.topRatio === b.topRatio &&
+      a.oi === b.oi &&
+      a.mark === b.mark)
+  );
+}
+
+function indexSnapshots(series: Series[], symbols: Set<string>, latest: number, maxLag: number) {
+  const bySymbol = new Map<string, Rows[]>();
+  if (maxLag < 0) return bySymbol;
+  const oldest = periods[periods.length - 1] + maxLag;
+  for (const sample of series) {
+    if (!sample || !symbols.has(sample.symbol) || !Array.isArray(sample.points)) continue;
+    const { symbol, points } = sample;
+    const rows: Rows = new Array(oldest + 1);
+    let fresh = false;
+    for (const point of points) {
+      if (!point || !Number.isSafeInteger(point.time) || point.time <= 0) continue;
+      const age = (latest - point.time) / minute;
+      if (!Number.isInteger(age) || age < 0 || age > oldest) continue;
+      if (age <= maxLag) fresh = true;
+      const existing = rows[age];
+      rows[age] = existing === undefined || sameMinute(existing, point) ? point : null;
+    }
+    if (!fresh) continue;
+    const snapshots = bySymbol.get(symbol);
+    if (snapshots) snapshots.push(rows);
+    else bySymbol.set(symbol, [rows]);
+  }
+  return bySymbol;
+}
+
+function marketWindow(symbol: string, points: Rows, lag: number, minutes: Period): Market | null {
+  const start = lag + minutes,
+    before = points[start],
+    last = points[lag];
   if (
     !before ||
     !last ||
@@ -37,6 +76,7 @@ function marketWindow(
     !valid(last.oi) ||
     !valid(before.oi) ||
     !before.oi ||
+    !Number.isFinite(100 * (last.oi / before.oi - 1)) ||
     !valid(before.mark) ||
     !before.mark ||
     !valid(last.mark) ||
@@ -47,8 +87,8 @@ function marketWindow(
     sells = 0,
     longs = 0,
     shorts = 0;
-  for (let time = start + minute; time <= through; time += minute) {
-    const p = points.get(time);
+  for (let age = start - 1; age >= lag; age--) {
+    const p = points[age];
     if (!p || !valid(p.longs) || !valid(p.shorts) || !valid(p.buySize) || !valid(p.sellSize))
       return null;
     buys += p.buySize;
@@ -70,6 +110,23 @@ function marketWindow(
     initialOi: before.oi,
     move,
   };
+}
+
+// One snapshot must cover the entire window. Never stitch fragments
+// together or choose between conflicting observations by arrival order.
+function marketAt(symbol: string, snapshots: Rows[], lag: number, minutes: Period) {
+  for (const rows of snapshots) {
+    const market = marketWindow(symbol, rows, lag, minutes);
+    if (!market) continue;
+    for (const other of snapshots) {
+      if (other === rows) continue;
+      for (let age = lag; age <= lag + minutes; age++) {
+        if (other[age] !== undefined && !sameMinute(rows[age], other[age])) return null;
+      }
+    }
+    return market;
+  }
+  return null;
 }
 
 function tilt(share: number, threshold: number) {
@@ -158,39 +215,36 @@ function summarize(markets: Market[], minimum: number) {
 // Use the latest shared completed minute with sufficient coverage. All
 // comparisons for a given period have exactly the same end and constituents.
 export function derivativeOverview(series: Series[], universe: readonly string[], now: number) {
-  const names = [...new Set(universe)];
-  const minimum = Math.max(1, Math.ceil(names.length * 0.75));
-  const bySymbol = new Map<string, Map<number, DerivativePoint>>();
-  for (const { symbol, points } of series) {
-    if (!names.includes(symbol) || bySymbol.has(symbol)) continue;
-    const rows = new Map<number, DerivativePoint>();
-    for (const p of points) {
-      if (Number.isSafeInteger(p.time) && p.time > 0 && p.time % minute === 0 && p.time <= now)
-        rows.set(p.time, p);
-    }
-    bySymbol.set(symbol, rows);
-  }
+  const symbols = new Set(universe);
+  const minimum = Math.max(1, Math.ceil(symbols.size * 0.75));
   const latest = Math.floor(now / minute) * minute;
+  const maxLag =
+    Number.isFinite(now) && Number.isSafeInteger(latest) && latest > 0
+      ? Math.floor((maxBiasAge - (now - latest)) / minute)
+      : -1;
+  const bySymbol = indexSnapshots(series, symbols, latest, maxLag);
   function window(minutes: Period) {
-    let best: Market[] = [];
+    let stats: ReturnType<typeof summarize> = null;
     let through = 0;
-    if (Number.isSafeInteger(latest) && latest > 0) {
-      for (let end = latest; now - end <= maxBiasAge && end > 0; end -= minute) {
-        const markets: Market[] = [];
-        for (const [symbol, rows] of bySymbol) {
-          const market = marketWindow(symbol, rows, end, minutes);
-          if (market) markets.push(market);
-        }
-        if (markets.length > best.length) {
-          best = markets;
-          through = end;
-        }
-        if (markets.length >= minimum) break;
+    for (let lag = 0; lag <= maxLag; lag++) {
+      const markets: Market[] = [];
+      // Keep floating-point sums independent of request completion order.
+      for (const symbol of symbols) {
+        const snapshots = bySymbol.get(symbol);
+        if (!snapshots) continue;
+        const market = marketAt(symbol, snapshots, lag, minutes);
+        if (market) markets.push(market);
       }
+      if (markets.length <= (stats?.count ?? 0)) continue;
+      const candidate = summarize(markets, minimum);
+      if (!candidate) continue;
+      stats = candidate;
+      through = latest - lag * minute;
+      if (stats.count >= minimum || stats.count === bySymbol.size) break;
     }
-    return { minutes, through, stats: summarize(best, minimum) };
+    return { minutes, through, stats };
   }
-  return { symbols: names, minimum, windows: periods.map(window) };
+  return { symbols: [...symbols], minimum, windows: periods.map(window) };
 }
 
 export type DerivativeOverview = ReturnType<typeof derivativeOverview>;

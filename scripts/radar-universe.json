@@ -1,0 +1,306 @@
+{
+  "source": "CoinLore",
+  "asOf": 1798287662000,
+  "assets": [
+    {
+      "rank": 1,
+      "symbol": "BTC",
+      "id": "90",
+      "excluded": null
+    },
+    {
+      "rank": 2,
+      "symbol": "ETH",
+      "id": "80",
+      "excluded": null
+    },
+    {
+      "rank": 3,
+      "symbol": "USDT",
+      "id": "518",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 4,
+      "symbol": "USDC",
+      "id": "33285",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 5,
+      "symbol": "BNB",
+      "id": "2710",
+      "excluded": null
+    },
+    {
+      "rank": 6,
+      "symbol": "XRP",
+      "id": "58",
+      "excluded": null
+    },
+    {
+      "rank": 7,
+      "symbol": "SOL",
+      "id": "48543",
+      "excluded": null
+    },
+    {
+      "rank": 8,
+      "symbol": "TRX",
+      "id": "2713",
+      "excluded": null
+    },
+    {
+      "rank": 9,
+      "symbol": "HYPE",
+      "id": "148109",
+      "excluded": null
+    },
+    {
+      "rank": 10,
+      "symbol": "USDE",
+      "id": "158405",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 11,
+      "symbol": "STETH",
+      "id": "46971",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 12,
+      "symbol": "ZEC",
+      "id": "134",
+      "excluded": null
+    },
+    {
+      "rank": 13,
+      "symbol": "DOGE",
+      "id": "2",
+      "excluded": null
+    },
+    {
+      "rank": 14,
+      "symbol": "XMR",
+      "id": "28",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 15,
+      "symbol": "WSTETH",
+      "id": "65945",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 16,
+      "symbol": "WBTC",
+      "id": "33422",
+      "excluded": null
+    },
+    {
+      "rank": 17,
+      "symbol": "WBETH",
+      "id": "96901",
+      "excluded": null
+    },
+    {
+      "rank": 18,
+      "symbol": "DAI",
+      "id": "32417",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 19,
+      "symbol": "WETH",
+      "id": "32610",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 20,
+      "symbol": "LINK",
+      "id": "2751",
+      "excluded": null
+    },
+    {
+      "rank": 21,
+      "symbol": "ADA",
+      "id": "257",
+      "excluded": null
+    },
+    {
+      "rank": 22,
+      "symbol": "XLM",
+      "id": "89",
+      "excluded": null
+    },
+    {
+      "rank": 23,
+      "symbol": "BCH",
+      "id": "2321",
+      "excluded": null
+    },
+    {
+      "rank": 24,
+      "symbol": "LTC",
+      "id": "1",
+      "excluded": null
+    },
+    {
+      "rank": 25,
+      "symbol": "NEAR",
+      "id": "48563",
+      "excluded": null
+    },
+    {
+      "rank": 26,
+      "symbol": "UNI",
+      "id": "47305",
+      "excluded": null
+    },
+    {
+      "rank": 27,
+      "symbol": "AVAX",
+      "id": "44883",
+      "excluded": null
+    },
+    {
+      "rank": 28,
+      "symbol": "SUI",
+      "id": "93845",
+      "excluded": null
+    },
+    {
+      "rank": 29,
+      "symbol": "HBAR",
+      "id": "48555",
+      "excluded": null
+    },
+    {
+      "rank": 30,
+      "symbol": "AETHUSDT",
+      "id": "186503",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 31,
+      "symbol": "SHIB",
+      "id": "45088",
+      "excluded": null
+    },
+    {
+      "rank": 32,
+      "symbol": "TAO",
+      "id": "121619",
+      "excluded": null
+    },
+    {
+      "rank": 33,
+      "symbol": "OKB",
+      "id": "33531",
+      "excluded": null
+    },
+    {
+      "rank": 34,
+      "symbol": "JST",
+      "id": "44043",
+      "excluded": null
+    },
+    {
+      "rank": 35,
+      "symbol": "PEPE",
+      "id": "93841",
+      "excluded": null
+    },
+    {
+      "rank": 36,
+      "symbol": "MKR",
+      "id": "12377",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 37,
+      "symbol": "QNT",
+      "id": "33085",
+      "excluded": null
+    },
+    {
+      "rank": 38,
+      "symbol": "AAVE",
+      "id": "46018",
+      "excluded": null
+    },
+    {
+      "rank": 39,
+      "symbol": "PYUSD",
+      "id": "111357",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 40,
+      "symbol": "XAUT",
+      "id": "42855",
+      "excluded": null
+    },
+    {
+      "rank": 41,
+      "symbol": "VVV",
+      "id": "148135",
+      "excluded": null
+    },
+    {
+      "rank": 42,
+      "symbol": "FDUSD",
+      "id": "100423",
+      "excluded": "Stablecoin"
+    },
+    {
+      "rank": 43,
+      "symbol": "PAXG",
+      "id": "42227",
+      "excluded": null
+    },
+    {
+      "rank": 44,
+      "symbol": "ALGO",
+      "id": "34406",
+      "excluded": null
+    },
+    {
+      "rank": 45,
+      "symbol": "ENA",
+      "id": "126763",
+      "excluded": null
+    },
+    {
+      "rank": 46,
+      "symbol": "BGB",
+      "id": "67117",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 47,
+      "symbol": "MATIC",
+      "id": "33536",
+      "excluded": "No verified USDT pair"
+    },
+    {
+      "rank": 48,
+      "symbol": "DOT",
+      "id": "45219",
+      "excluded": null
+    },
+    {
+      "rank": 49,
+      "symbol": "ICP",
+      "id": "47311",
+      "excluded": null
+    },
+    {
+      "rank": 50,
+      "symbol": "ETC",
+      "id": "118",
+      "excluded": null
+    }
+  ]
+}

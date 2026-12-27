@@ -8,13 +8,13 @@
   --series: var(--blue);
 }
 .workspace [data-series="1"] {
-  --series: #de8c18;
+  --series: #3780de;
 }
 .workspace [data-series="2"] {
-  --series: #9063ef;
+  --series: #a355d4;
 }
 .workspace [data-series="3"] {
-  --series: #08af94;
+  --series: #119574;
 }
 .chart {
   padding: 20px 22px;
@@ -71,6 +71,14 @@
 }
 .hover span {
   gap: 6px;
+  flex-wrap: nowrap;
+}
+.hover span b {
+  min-width: 7ch;
+}
+.hover span[data-active="true"] {
+  color: var(--ink);
+  box-shadow: 0 2px var(--series);
 }
 .hover i,
 .dot {
@@ -84,13 +92,21 @@
   position: relative;
   height: clamp(245px, 34vh, 425px);
   cursor: crosshair;
-  touch-action: pan-y;
-  outline-offset: 7px;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  outline-offset: 5px;
+}
+.plot:focus-visible {
+  outline: 2px solid var(--blue);
+}
+.plot > * {
+  pointer-events: none;
 }
 .plot > svg,
 .grid,
 .times,
 .ruler,
+.level,
 .dot {
   position: absolute;
 }
@@ -117,9 +133,30 @@
   height: 100%;
   border-left: 1px dashed var(--muted);
 }
+.level {
+  width: 100%;
+  border-top: 1px dashed var(--series);
+  opacity: 0.6;
+}
+.dot[data-active="true"] {
+  width: 10px;
+  height: 10px;
+  z-index: 1;
+}
 .dot {
   transform: translate(-50%, -50%);
   box-shadow: 0 0 0 2px var(--surface, white);
+}
+.times time {
+  position: absolute;
+  width: 148px;
+  padding: 3px 0;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--surface);
+  text-align: center;
+  font-weight: 550;
+  white-space: nowrap;
 }
 .times {
   top: calc(100% + 14px);

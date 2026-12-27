@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -8,9 +8,11 @@ import {
   CircleAlert,
   ClipboardCopy,
   Download,
+  LoaderCircle,
   LockKeyhole,
   Play,
 } from "lucide-react";
+import { defaultLeverage, maxLeverage } from "./simulationLimits.mjs";
 import { archives, localMarkets, remoteMarkets, isLocalMarket } from "./historyCatalog";
 import { INTERVALS } from "@/lib/market";
 import { price } from "@/lib/format";
@@ -30,13 +32,20 @@ import { runHistoricalTest } from "./runHistoricalTest";
 import { firstPosition } from "./backtestEngine";
 import { tradesCsv, type Report } from "./backtestReport";
 import { Performance, type CompletedRun, downloadFile, TestLibrary } from "./TestResults";
-import MarketChart from "./MarketChart";
+import dynamic from "next/dynamic";
+import { LoadingPanel } from "./Loading";
 import s from "./tester.module.css";
 import t from "./trading.module.css";
+
+const MarketChart = dynamic(() => import("./MarketChart"), { loading: LoadingPanel });
 
 const templates = {
   "EMA + RSI":
     "Go long when EMA(9) crosses above EMA(21) and RSI(14) is above 55. Exit when EMA(9) crosses below EMA(21).",
+  "Trend reclaim":
+    "Go long when close crosses above EMA(9) and EMA(9) > EMA(21) and volume > volumeSMA(20). Exit when close < EMA(9).",
+  "Range short":
+    "Go short when close < lowest(12) and EMA(9) < EMA(21) and volume > volumeSMA(20). Exit when close > EMA(9).",
   "Volume breakout":
     "Go long when close > highest(20) and volume > volumeSMA(20). Exit when close < EMA(10).",
   "ATR breakdown":
@@ -89,9 +98,9 @@ const label = (iso: string) =>
 const tone = (n: number) => (n > 0 ? "positive" : n < 0 ? "negative" : "");
 const defaults = {
   balance: "10000",
-  leverage: "2",
+  leverage: String(defaultLeverage),
   risk: "1",
-  stop: "2",
+  stop: "1",
   reward: "2",
   fee: "0.10",
   slippageBps: "0",
@@ -170,7 +179,9 @@ function preview(raw: TestRequest, premium: boolean) {
   }
 }
 
-function TradeReview({
+const tradeOutcome = (net: number) => (net > 0 ? "Wins" : net < 0 ? "Losses" : "Break-even");
+
+const TradeReview = memo(function TradeReview({
   report,
   owner,
   request,
@@ -181,20 +192,26 @@ function TradeReview({
 }) {
   const [page, setPage] = useState(0);
   const { trades, side, candles, total } = report;
-  const [filter, setFilter] = useState("All");
+  const [filter, setFilter] = useState("All trades");
   const [exit, setExit] = useState("");
+  const table = useRef<HTMLDivElement>(null);
+  const outcomes = ["All trades", "Wins", "Losses"];
+  if (trades.some((trade) => trade.profit === 0)) outcomes.push("Break-even");
+  const filtered = filter !== "All trades" || !!exit;
   const visible = trades.filter(
     (row) =>
       (!exit || row.reason === exit) &&
-      (filter === "All" || (filter === "Win" ? row.profit > 0 : row.profit < 0)),
+      (filter === "All trades" || filter === tradeOutcome(row.profit)),
   );
-  const changeFilter = (value: string) => {
-    setPage(0);
-    setFilter(value);
+  const net = visible.reduce((sum, trade) => sum + trade.profit, 0);
+  const changePage = (next: number) => {
+    if (table.current) table.current.scrollTop = 0;
+    setPage(next);
   };
-  const changeExit = (value: string) => {
-    setPage(0);
-    setExit(value);
+  const changeFilters = (outcome: string, reason: string) => {
+    changePage(0);
+    setFilter(outcome);
+    setExit(reason);
   };
   const markers = useMemo(
     () => ({
@@ -243,21 +260,21 @@ function TradeReview({
           <>
             <div className={s.toolbar}>
               <div role="group" aria-label="Trade outcome" className={s.examples}>
-                {["All", "Win", "Loss"].map((v) => (
+                {outcomes.map((v) => (
                   <button
                     type="button"
                     key={v}
                     aria-pressed={filter === v}
-                    onClick={() => changeFilter(v)}
+                    onClick={() => changeFilters(v, exit)}
                   >
-                    {v === "Win" ? "Wins" : v === "Loss" ? "Losses" : "All trades"}
+                    {v}
                   </button>
                 ))}
               </div>
               <select
                 aria-label="Filter by exit"
                 value={exit}
-                onChange={(e) => changeExit(e.target.value)}
+                onChange={(e) => changeFilters(filter, e.target.value)}
               >
                 <option value="">All exits</option>
                 {[...new Set(trades.map((row) => row.reason))].map((reason) => (
@@ -274,10 +291,35 @@ function TradeReview({
                 {visible.length === 1 ? "trade" : "trades"}
               </button>
             </div>
-            {!visible.length ? (
-              <p className={t.note}>No trades match both filters.</p>
-            ) : (
-              <div className={t.scroll} role="region" aria-label="Backtest trades" tabIndex={0}>
+            {filtered && (
+              <div className={s.filterSummary}>
+                <span role="status">
+                  {visible.length ? (
+                    <>
+                      {visible.length} of {trades.length} {trades.length === 1 ? "trade" : "trades"} · Net P&amp;L{" "}
+                      <b className={tone(net)}>{signed(net)} USDT</b>
+                    </>
+                  ) : (
+                    "No trades match these filters."
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className={s.copy}
+                  onClick={() => changeFilters("All trades", "")}
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
+            {visible.length > 0 && (
+              <div
+                ref={table}
+                className={t.scroll}
+                role="region"
+                aria-label="Backtest trades"
+                tabIndex={0}
+              >
                 <table>
                   <thead>
                     <tr>
@@ -312,16 +354,16 @@ function TradeReview({
             )}
             {visible.length > 25 && (
               <div className={t.row}>
-                <button className={t.outline} disabled={!page} onClick={() => setPage(page - 1)}>
+                <button className={t.outline} disabled={!page} onClick={() => changePage(page - 1)}>
                   Newer
                 </button>
-                <span>
+                <span role="status">
                   {offset + 1}–{Math.min(offset + 25, visible.length)} of {visible.length}
                 </span>
                 <button
                   className={t.outline}
                   disabled={offset + 25 >= visible.length}
-                  onClick={() => setPage(page + 1)}
+                  onClick={() => changePage(page + 1)}
                 >
                   Older
                 </button>
@@ -332,7 +374,7 @@ function TradeReview({
       </section>
     </>
   );
-}
+});
 
 type Props = { owner: string; premium: boolean; initialSymbol: string; initialMinutes: number };
 export default function StrategyTester({ owner, premium, initialSymbol, initialMinutes }: Props) {
@@ -346,12 +388,17 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
   const [dates, setDates] = useState(() => rangeFor(archives[symbol], 3));
   const [values, setValues] = useState(defaults);
   const [text, setText] = useState(templates["EMA + RSI"]);
+  const [maxHoldBars, setMaxHoldBars] = useState("0");
   const [result, setResult] = useState<CompletedRun>();
   const [previous, setPrevious] = useState<CompletedRun>();
   const output = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLFormElement>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState<"idle" | "session" | "testing">("idle");
+  const activeRun=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{ const current=activeRun.current;activeRun.current=null;current?.abort(); },[]);
+  const busy = stage !== "idle";
+  const progress = stage === "session" ? "Checking session…" : busy ? "Running backtest…" : "";
   const [copy, setCopy] = useState<"Copy prompt" | "Copied" | "Select text below">("Copy prompt");
   const archive = archives[symbol];
   const local = isLocalMarket(symbol);
@@ -364,6 +411,7 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
       minutes,
       ...dates,
       text,
+      maxHoldBars: maxHoldBars.trim() ? Number(maxHoldBars) : NaN,
       balance: +values.balance,
       leverage: +values.leverage,
       risk: +values.risk,
@@ -372,7 +420,7 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
       fee: values.fee.trim() ? +values.fee : NaN,
       slippageBps: values.slippageBps.trim() ? +values.slippageBps : NaN,
     }),
-    [dates, minutes, symbol, text, values],
+    [dates, minutes, symbol, text, values, maxHoldBars],
   );
   const { rules, problem, plan, changes, warning } = useMemo(
     () => preview(request, premium),
@@ -385,6 +433,7 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
     dates.start && !premium && /^20\d\d-\d\d-\d\d$/.test(dates.start)
       ? [lastFreeDay(dates.start), archive.end].sort()[0]
       : archive.end;
+  const overLimit = dates.start >= archive.start && dates.start <= archive.end && dates.end > maxEnd;
   function clear() {
     setError("");
   }
@@ -394,6 +443,7 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
     setMissing("");
     setSymbol(coin);
     setMinutes(saved.minutes);
+    setMaxHoldBars(String(saved.maxHoldBars ?? 0));
     setText(saved.text);
     setDates({ start: saved.start, end: saved.end });
     setValues({
@@ -442,12 +492,23 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
   }
   async function run(event: FormEvent) {
     event.preventDefault();
-    if (problem || busy || changes) return;
+    if (problem || busy || changes || activeRun.current) return;
     clear();
-    setBusy(true);
+    const job = new AbortController();
+    activeRun.current=job;
+    const timeout=setTimeout(()=>job.abort("timeout"),45000);
+    function waitFor<T>(task:Promise<T>) {
+      return Promise.race([task,new Promise<never>((_,reject)=>{
+        job.signal.addEventListener("abort",()=>reject(job.signal.reason),{once:true});
+      })]);
+    }
+    setStage("session");
     try {
-      const token = await accountToken(owner);
-      const response = await runHistoricalTest(token, request);
+      const token = await waitFor(accountToken(owner));
+      if(job.signal.aborted)return;
+      setStage("testing");
+      const response = await waitFor(runHistoricalTest(token, request));
+      if(job.signal.aborted)return;
       if (response.report) {
         setPrevious(result);
         setResult({ request, report: response.report, id: Date.now() });
@@ -457,9 +518,10 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
         });
       } else setError(response.error);
     } catch {
-      setError("Could not complete the test. Check your connection and sign-in, then retry.");
+      if(activeRun.current===job)setError(job.signal.reason==="timeout" ? "This test took too long. Retry or choose a shorter period." : job.signal.aborted ? "Stopped waiting. Any result from that run will be discarded." : "Could not complete the test. Check your connection and sign-in, then retry.");
     } finally {
-      setBusy(false);
+      clearTimeout(timeout);
+      if(activeRun.current===job){activeRun.current=null;setStage("idle");}
     }
   }
   async function copyPrompt() {
@@ -532,6 +594,8 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
                 type="date"
                 min={dates.start || archive.start}
                 max={maxEnd}
+                aria-invalid={overLimit || undefined}
+                aria-describedby={overLimit ? "test-end-limit" : undefined}
                 required
                 value={dates.end}
                 onChange={(e) => {
@@ -541,7 +605,24 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
               />
             </label>
           </div>
-          <div className={s.presets}>
+          {overLimit && (
+            <div className={s.limit}>
+              <span id="test-end-limit">
+                {maxEnd < archive.end ? "Free tests cover up to 3 months." : "End date outside archive."}
+              </span>
+              <button
+                type="button"
+                className={s.copy}
+                onClick={() => {
+                  clear();
+                  setDates({ ...dates, end: maxEnd });
+                }}
+              >
+                Set end to {label(maxEnd)}
+              </button>
+            </div>
+          )}
+          <div className={s.presets} role="group" aria-label="Recent archive periods">
             {[1, 3, 6, 12].map((n) => {
               if (n > availableMonths) return null;
               const locked = !premium && n > 3;
@@ -613,9 +694,10 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
             <input
               type="range"
               min="1"
-              max="20"
+              max={maxLeverage}
               step="1"
               aria-label="Leverage"
+              aria-valuetext={values.leverage + "×"}
               value={values.leverage}
               onChange={(e) => {
                 clear();
@@ -624,7 +706,7 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
             />
             <span>
               <small>1×</small>
-              <small>20×</small>
+              <small>{maxLeverage}×</small>
             </span>
           </label>
           <div className={s.fields}>
@@ -652,6 +734,21 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
               </span>
             </div>
           </div>
+          <div className={s.fields}>
+            <label className={s.field}>
+              <span>Timed exit</span>
+              <span className={s.input}>
+                <input type="number" min={0} max={288} step={1} required aria-label="Maximum candles per trade" value={maxHoldBars}
+                  onChange={event=>{clear();setMaxHoldBars(event.target.value)}}/>
+                <i>bars</i>
+              </span>
+            </label>
+            <div className={s.field}>Max hold
+              <span className={s.duration}>{+maxHoldBars===0?"Off":Number.isInteger(+maxHoldBars)&&+maxHoldBars>0&&+maxHoldBars<=288?
+                +maxHoldBars*minutes>=1440?(+maxHoldBars*minutes/1440).toLocaleString("en-US",{maximumFractionDigits:2})+" days":+maxHoldBars*minutes+" min":"—"}</span>
+            </div>
+          </div>
+          <p className={t.note}>0 keeps trades open until a rule, stop or target closes them. On 5m, six bars limit a trade to 30 minutes.</p>
           <h3 className={s.separator}>Trading costs</h3>
           <div className={s.fields}>
             {field("fee", "Fee per side", "%", 0, 5)}
@@ -670,7 +767,7 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
                 {copy}
               </button>
             </div>
-            <p className={t.note}>Write one entry and an optional exit, or start with an example.</p>
+            <p className={t.note}>Write one entry and an optional exit, or start with an example. Each run compares the earlier and later periods and tests higher execution costs.</p>
             {copy === "Select text below" && (
               <textarea
                 aria-label="AI prompt template"
@@ -793,22 +890,49 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
                 </small>
               </div>
             )}
-            <button className={s.run} type="submit" disabled={busy || !!problem || !!changes}>
-              <Play size={15} fill="currentColor" />
-              {busy ? "Running backtest…" : "Run backtest"}
-            </button>
+            <div className={s.launch}>
+              {plan && !changes && (
+                <div className={s.runContext} id="test-context">
+                  <b>
+                    {symbol}/USDT · {INTERVALS.get(minutes)} · {values.leverage}×
+                  </b>
+                  <span>
+                    {label(dates.start)} – {label(dates.end)} UTC
+                  </span>
+                </div>
+              )}
+              <button
+                className={s.run}
+                type="submit"
+                disabled={busy || !!problem || !!changes}
+                aria-describedby={plan && !changes ? "test-context" : undefined}
+                aria-busy={busy}
+              >
+                {busy ? (
+                  <LoaderCircle size={17} className={s.spinner} aria-hidden="true" />
+                ) : (
+                  <Play size={15} fill="currentColor" aria-hidden="true" />
+                )}
+                {progress || "Run backtest"}
+              </button>
+            </div>
           </fieldset>
-          {busy && (
-            <p role="status" className={t.note}>
-              {local ? "Testing historical candles…" : "Verifying downloaded candles…"}
-            </p>
-          )}
+          {busy && <button type="button" className="link" onClick={()=>activeRun.current?.abort()}>Stop waiting</button>}
+          <span role="status" className="sr-only">
+            {progress}
+          </span>
         </div>
       </form>
       {result && (
-        <div ref={output} className={s.results} tabIndex={-1} aria-label="Completed strategy test">
+        <div
+          key={result.id}
+          ref={output}
+          className={s.results}
+          tabIndex={-1}
+          role="region"
+          aria-label={`Completed strategy test for ${result.request.symbol}/USDT`}
+        >
           <Performance
-            key={result.id}
             run={result}
             previous={previous}
             restore={restore}
@@ -818,7 +942,6 @@ export default function StrategyTester({ owner, premium, initialSymbol, initialM
             )}
           />
           <TradeReview
-            key={"trades-" + result.id}
             report={result.report}
             request={result.request}
             owner={owner}

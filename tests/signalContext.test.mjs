@@ -68,18 +68,27 @@ test("chart and scanner share the closed bar and the previous volatility baselin
   assert.equal(chartTrend(bars, 5, now), null);
 });
 
-test("alignment needs the selected timeframe and a second match without an opposing trend", () => {
-  const read = (sign, minutes, oi = 1) => analyze(series(sign, minutes), minutes, oi, now);
+test("alignment needs three feeds and a second match without an opposing trend", () => {
+  const read = (sign, minutes, oi = 1) => {
+    const bars = series(sign, minutes);
+    // At a shared boundary the same market must have a single close.
+    for (const bar of bars) {
+      for (const key of ["open", "high", "low", "close"]) bar[key] -= sign * 41;
+    }
+    return analyze(bars, minutes, oi, now);
+  };
   const up = read(1, 5),
     up15 = read(1, 15),
     down = read(-1, 60);
-  assert.equal(timeframeSummary([up, up15, null], 0).side, "up");
+  assert.equal(timeframeSummary([up, up15, null], 0).side, "wait");
   assert.equal(timeframeSummary([up, up15, null], 0).covered, 2);
   assert.equal(timeframeSummary([up, up15, null], 2).side, "wait");
+  assert.equal(timeframeSummary([up, up15, read(0, 60)], 0).side, "up");
   assert.equal(timeframeSummary([up, up15, down], 0).title, "Conflicting signals");
   assert.equal(timeframeSummary([up, up15, read(-1, 60, null)], 0).title, "Mixed trends");
-  assert.equal(timeframeSummary([up, read(1, 15, 0), null], 0).title, "Single timeframe");
-  assert.equal(timeframeSummary([read(-1, 5), null, down], 2).side, "down");
+  assert.equal(timeframeSummary([up, read(1, 15, 0), read(0, 60)], 0).title, "Single timeframe");
+  assert.equal(timeframeSummary([read(-1, 5), null, down], 2).side, "wait");
+  assert.equal(timeframeSummary([read(-1, 5), read(0, 15), down], 2).side, "down");
   const stale = analyze(series(1, 5), 5, 1, now + 300000);
   assert.equal(timeframeSummary([stale, up15, null], 1).side, "wait");
 });

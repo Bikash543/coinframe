@@ -113,19 +113,19 @@ test("incomplete or invalid order fields suppress estimates", () => {
     }
   }
   assert.equal(estimateExit({ ...order, side: "invalid" }, 105), null);
-  assert.equal(estimateExit({ ...order, leverage: 21 }, 105), null);
+  assert.equal(estimateExit({ ...order, leverage: 51 }, 105), null);
   assert.equal(estimateExit({ ...order, margin: 10.001 }, 105), null);
 });
 
-test("slider accepts every whole multiplier from 1 to 20, and invalid tickets fail without a fill", () => {
-  for (let leverage = 1; leverage <= 20; leverage++) {
+test("slider accepts every whole multiplier from 1 to 50, and invalid tickets fail without a fill", () => {
+  for (let leverage = 1; leverage <= 50; leverage++) {
     const a = placeOrder(blank, quote, now, { ...buy, leverage });
     assert.equal(a.positions[0].leverage, leverage);
   }
   for (const overrides of [
     { leverage: 0 },
     { leverage: 1.5 },
-    { leverage: 21 },
+    { leverage: 51 },
     { side: "Other" },
     { limit: 0 },
     { limit: NaN },

@@ -1,5 +1,5 @@
 "use client";
-import dynamic from "next/dynamic";
+import { LoadingPulse } from "./Loading";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
@@ -27,17 +27,14 @@ import {
 } from "lucide-react";
 import { price } from "@/lib/format";
 import levels from "./paperLevels.module.css";
+import type { LiveMarket } from "./LiveSpotPrice";
 import type { Candle } from "@/lib/market";
 import { defaultIndicators, type IndicatorSettings } from "./indicatorMath";
 import { isDrawing, type Drawing, type DrawingTool } from "./chartDrawings";
-import type { ChartControls } from "./PriceChart";
+import Chart, { type ChartControls } from "./PriceChart";
 import type { PaperChart } from "./paperChart";
 import s from "./chartTools.module.css";
 
-const Chart = dynamic(() => import("./PriceChart"), {
-  ssr: false,
-  loading: () => <div className="chart-placeholder">Loading chart…</div>,
-});
 const studies = [
   { id: "sma", name: "Simple moving average", short: "SMA", color: "amber" },
   { id: "ema", name: "Exponential moving average", short: "EMA", color: "purple" },
@@ -156,10 +153,11 @@ export type ChartTargets = {
   setPrice: (id: string, field: LevelKey, value: number | undefined) => string | null;
   estimate: (id: string, field: LevelKey, value: number) => { text: string; profit: number } | null;
 };
-type Props = {
+type Props = LiveMarket & {
+  asOf?: number;
+  alternateSource?: string;
   targets?: ChartTargets;
   owner: string | null;
-  symbol: string;
   interval: number;
   line: boolean;
   candles: Candle[];
@@ -169,6 +167,11 @@ type Props = {
 };
 
 export default function ChartWorkspace({
+  alternateSource,
+  feed,
+  source,
+  now,
+  asOf,
   owner,
   symbol,
   interval,
@@ -180,7 +183,7 @@ export default function ChartWorkspace({
   targets,
 }: Props) {
   const storage = "coinframe.chart.v1." + (owner ?? "guest");
-  const drawingKey = storage + ".drawings." + symbol;
+  const drawingKey = storage + ".drawings." + symbol + (alternateSource ? "." + alternateSource : "");
   const studyKey = storage + ".indicators";
   const [indicators, setIndicators] = useState<IndicatorSettings>(defaultIndicators);
   const [drawings, setDrawings] = useState<Drawing[]>(none);
@@ -614,7 +617,7 @@ export default function ChartWorkspace({
         {candles.length ? (
           <Chart
             key={symbol + interval + line}
-            {...{ candles, interval, line, orders, indicators }}
+            {...{ candles, interval, line, orders, indicators, feed, source, now, asOf, symbol }}
             onControls={setControls}
             drawings={hidden ? none : drawings}
             drawingTool={tool}
@@ -634,7 +637,7 @@ export default function ChartWorkspace({
         ) : (
           <div className="chart-placeholder">
             {loading ? (
-              "Loading market history…"
+              <LoadingPulse label="Loading market history" />
             ) : (
               <>
                 Chart data unavailable.{" "}

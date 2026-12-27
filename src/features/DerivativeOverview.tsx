@@ -5,13 +5,26 @@ import { ArrowDownRight, ArrowUpRight, ChevronDown, Minus, RefreshCw } from "luc
 import { clock, short } from "@/lib/format";
 import { maxBiasAge, periods, type DerivativeOverview, type Period } from "@/lib/derivativeBias";
 import { TRACKED } from "@/lib/market";
+import { LoadingPulse } from "./Loading";
 import s from "./derivativeOverview.module.css";
 
 const percent = (n: number) => n.toFixed(1) + "%";
 const signed = (n: number) => (n > 0 ? "+" : "") + n.toFixed(2) + "%";
 const tone = (n: number) => (n > 0 ? "positive" : n < 0 ? "negative" : "");
 const periodName = (n: Period) => (n === 15 ? "15m" : n === 60 ? "1h" : "4h");
-const value = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " USDT";
+const amount = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const value = (n: number) => amount.format(n) + " USDT";
+
+function nextRefresh(sample: DerivativeOverview | undefined, now: number) {
+  const close = now - (now % 60_000);
+  const untilNext = close + 60_000 - now;
+  // Only a complete sample can wait for the next close. The API caches
+  // partial and failed samples for at most 15 seconds.
+  const complete =
+    sample?.windows.length === periods.length &&
+    sample.windows.every((w) => w.through === close && w.stats?.count === sample.symbols.length);
+  return complete ? untilNext : Math.min(16_000, untilNext);
+}
 
 function useOverview() {
   const [sample, setSample] = useState<DerivativeOverview>();
@@ -27,6 +40,7 @@ function useOverview() {
       if (signal.aborted || pending || document.hidden) return;
       pending = true;
       setBusy(true);
+      let result: DerivativeOverview | undefined;
       try {
         const res = await fetch("/api/derivatives?view=overall", {
           cache: "no-store",
@@ -41,6 +55,7 @@ function useOverview() {
         )
           throw Error();
         if (!signal.aborted) {
+          result = data;
           setSample(data);
           setFailed(false);
         }
@@ -50,7 +65,7 @@ function useOverview() {
         pending = false;
         if (!signal.aborted) {
           setBusy(false);
-          timer = setTimeout(load, 31_000);
+          timer = setTimeout(load, nextRefresh(result, Date.now()));
         }
       }
     }
@@ -59,11 +74,13 @@ function useOverview() {
       if (!document.hidden) void load();
     }
     document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
     timer = setTimeout(load, 0);
     return () => {
       controller.abort();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
     };
   }, [retry]);
   return { sample, busy, failed, refresh: () => refresh((i) => i + 1) };
@@ -114,149 +131,118 @@ function Indicator({
   );
 }
 
-export default memo(function DerivativeOverviewPanel({
-  now,
-  onChoose,
+// The clock ticks every second. Format a reading only when its inputs change.
+const Readings = memo(function Readings({
+  data,
+  symbols,
   period,
-  setPeriod,
+  onChoose,
+  failed,
 }: {
-  now: number;
-  onChoose: (symbol: string) => void;
+  data: NonNullable<DerivativeOverview["windows"][number]["stats"]>;
+  symbols: string[];
   period: Period;
-  setPeriod: (minutes: Period) => void;
+  onChoose: (symbol: string) => void;
+  failed: boolean;
 }) {
-  const { sample, busy, failed, refresh } = useOverview();
-  const current = sample?.windows.find((w) => w.minutes === period);
-  const through = current?.through ?? 0;
-  const fresh = now > 0 && through > 0 && through <= now + 5000 && now - through <= maxBiasAge;
-  const data = fresh ? current?.stats : null;
-  const total = sample?.symbols.length ?? TRACKED.length;
-  const direction = data?.bias === "Bullish" ? 1 : data?.bias === "Bearish" ? -1 : 0;
-  const missing =
-    sample?.symbols.filter((symbol) => !data?.markets.some((row) => row.symbol === symbol)) ?? [];
+  const [open, setOpen] = useState(false);
+  const direction = data.bias === "Bullish" ? 1 : data.bias === "Bearish" ? -1 : 0;
+  const missing = open
+    ? symbols.filter((symbol) => !data.markets.some((row) => row.symbol === symbol))
+    : [];
   const Icon = direction > 0 ? ArrowUpRight : direction < 0 ? ArrowDownRight : Minus;
   return (
-    <section className={"panel " + s.panel} aria-label="Overall derivatives">
-      <div className={s.head}>
-        <div className={s.title}>
-          <h2>Overall derivatives</h2>
-          <span>
-            Gate USDT ·{" "}
-            {data
-              ? data.count + " / " + total + " markets · " + clock(through).slice(0, 5) + " UTC"
-              : total + " core markets"}
-          </span>
+    <>
+      <div className={s.summary}>
+        <div className={s.verdict} aria-label="Overall bias">
+          <strong className={tone(direction)} aria-live="polite">
+            <Icon size={21} aria-hidden="true" />
+            {data.bias}
+            {direction !== 0 ? " bias" : ""}
+          </strong>
+          <p>{data.reason}</p>
         </div>
-        <div className={s.controls}>
-          <div className="tabs" role="group" aria-label="Overall derivatives window">
-            {periods.map((n) => (
-              <button key={n} aria-pressed={period === n} onClick={() => setPeriod(n)}>
-                {periodName(n)}
-              </button>
-            ))}
-          </div>
-          <button
-            className="icon-button"
-            title="Refresh overall derivatives"
-            aria-label="Refresh overall derivatives"
-            disabled={busy}
-            onClick={refresh}
-          >
-            <RefreshCw size={15} aria-hidden="true" />
-          </button>
+        <div>
+          <span>Mark prices · {periodName(period)}</span>
+          <b>
+            <span className="positive">{data.rising} up</span> <span className={s.separator}>/</span>{" "}
+            <span className="negative">{data.falling} down</span>
+          </b>
+          <small>{data.count - data.rising - data.falling} unchanged</small>
+        </div>
+        <div>
+          <span>Open interest · USDT</span>
+          <b title={value(data.oi)}>{short(data.oi)}</b>
+          <small>
+            {signed(data.oiChange)} over {periodName(period)}
+          </small>
+        </div>
+        <div>
+          <span>Liquidations · USDT</span>
+          <b title={value(data.longs + data.shorts)}>{short(data.longs + data.shorts)}</b>
+          <small>
+            {data.shortLiquidated === null
+              ? "No liquidations"
+              : data.shortLiquidated === 50
+                ? "Even split"
+                : data.shortLiquidated > 50
+                  ? percent(data.shortLiquidated) + " shorts"
+                  : percent(100 - data.shortLiquidated) + " longs"}
+          </small>
         </div>
       </div>
-      {!data ? (
-        <div className={s.empty} role="status">
-          {busy && !sample
-            ? "Checking completed minutes across the core markets…"
-            : through && !fresh
-              ? "Waiting for newer data. The last reading is out of date."
-              : "Insufficient data for this window. Retrying automatically."}
-        </div>
-      ) : (
-        <>
-          <div className={s.summary}>
-            <div className={s.verdict} aria-label="Overall bias">
-              <strong className={tone(direction)} aria-live="polite">
-                <Icon size={21} aria-hidden="true" />
-                {data.bias}
-                {direction !== 0 ? " bias" : ""}
-              </strong>
-              <p>{data.reason}</p>
-            </div>
-            <div>
-              <span>Mark prices · {periodName(period)}</span>
-              <b>
-                <span className="positive">{data.rising} up</span> <span className={s.separator}>/</span>{" "}
-                <span className="negative">{data.falling} down</span>
-              </b>
-              <small>{data.count - data.rising - data.falling} unchanged</small>
-            </div>
-            <div>
-              <span>Open interest · USDT</span>
-              <b title={value(data.oi)}>{short(data.oi)}</b>
-              <small>
-                {signed(data.oiChange)} over {periodName(period)}
-              </small>
-            </div>
-            <div>
-              <span>Liquidations · USDT</span>
-              <b title={value(data.longs + data.shorts)}>{short(data.longs + data.shorts)}</b>
-              <small>
-                {data.shortLiquidated === null
-                  ? "No liquidations"
-                  : data.shortLiquidated === 50
-                    ? "Even split"
-                    : data.shortLiquidated > 50
-                      ? percent(data.shortLiquidated) + " shorts"
-                      : percent(100 - data.shortLiquidated) + " longs"}
-              </small>
-            </div>
-          </div>
-          <div className={s.indicators}>
-            <Indicator
-              title="All accounts"
-              vote={data.votes.accounts}
-              share={data.longShare}
-              left={"Long " + percent(data.longShare)}
-              right={"Short " + percent(100 - data.longShare)}
-            />
-            <Indicator
-              title="Top trader accounts"
-              vote={data.votes.top}
-              share={data.topShare}
-              left={"Long " + percent(data.topShare)}
-              right={"Short " + percent(100 - data.topShare)}
-            />
-            <Indicator
-              title="Taker volume"
-              vote={data.votes.takers}
-              share={data.buyShare}
-              left={"Buy " + percent(data.buyShare)}
-              right={"Sell " + percent(100 - data.buyShare)}
-            />
-            <Indicator
-              title="Liquidations · USDT"
-              vote={data.votes.liquidations}
-              reverse
-              share={data.shortLiquidated === null ? null : 100 - data.shortLiquidated}
-              left={"Long " + short(data.longs)}
-              right={"Short " + short(data.shorts)}
-            />
-          </div>
-          {failed && (
-            <p role="status" className={s.notice}>
-              Refresh failed. Showing the last complete sample while retrying.
+      <div className={s.indicators}>
+        <Indicator
+          title="All accounts"
+          vote={data.votes.accounts}
+          share={data.longShare}
+          left={"Long " + percent(data.longShare)}
+          right={"Short " + percent(100 - data.longShare)}
+        />
+        <Indicator
+          title="Top trader accounts"
+          vote={data.votes.top}
+          share={data.topShare}
+          left={"Long " + percent(data.topShare)}
+          right={"Short " + percent(100 - data.topShare)}
+        />
+        <Indicator
+          title="Taker volume"
+          vote={data.votes.takers}
+          share={data.buyShare}
+          left={"Buy " + percent(data.buyShare)}
+          right={"Sell " + percent(100 - data.buyShare)}
+        />
+        <Indicator
+          title="Liquidations · USDT"
+          vote={data.votes.liquidations}
+          reverse
+          share={data.shortLiquidated === null ? null : 100 - data.shortLiquidated}
+          left={"Long " + short(data.longs)}
+          right={"Short " + short(data.shorts)}
+        />
+      </div>
+      {failed && (
+        <p role="status" className={s.notice}>
+          Refresh failed. Showing the last available reading. Retrying automatically.
+        </p>
+      )}
+      <details className={s.details} onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary>
+          Market breakdown <ChevronDown size={14} aria-hidden />
+        </summary>
+        {open && (
+          <>
+            <p>
+              Sorted by total liquidations in USDT. Select a market to view its contract below.{" "}
+              <span className={s.scrollHint}>Scroll sideways for more columns.</span>
             </p>
-          )}
-          <details className={s.details}>
-            <summary>
-              Market breakdown <ChevronDown size={13} />
-            </summary>
-            {missing.length > 0 && <p>Excluded for incomplete data · {missing.join(", ")}</p>}
+            {missing.length > 0 && <p>Excluded from this window · {missing.join(", ")}</p>}
             <div className={s.table} role="region" aria-label="Perpetual markets" tabIndex={0}>
               <table>
+                <caption className="sr-only">
+                  Gate USDT perpetuals over {periodName(period)}. Amounts in USDT.
+                </caption>
                 <thead>
                   <tr>
                     {[
@@ -280,7 +266,12 @@ export default memo(function DerivativeOverviewPanel({
                   {data.markets.map((m) => (
                     <tr key={m.symbol}>
                       <th scope="row">
-                        <button type="button" className="link" onClick={() => onChoose(m.symbol)}>
+                        <button
+                          type="button"
+                          className="link"
+                          aria-label={"View " + m.symbol + " perpetual"}
+                          onClick={() => onChoose(m.symbol)}
+                        >
                           {m.symbol}
                         </button>
                       </th>
@@ -297,16 +288,86 @@ export default memo(function DerivativeOverviewPanel({
                 </tbody>
               </table>
             </div>
-            <p>
-              Sorted by total liquidations. Amounts are in USDT. Choose a market to inspect its contract
-              below.
-            </p>
-          </details>
-        </>
+          </>
+        )}
+      </details>
+    </>
+  );
+});
+
+export default memo(function DerivativeOverviewPanel({
+  now,
+  onChoose,
+  period,
+  setPeriod,
+}: {
+  now: number;
+  onChoose: (symbol: string) => void;
+  period: Period;
+  setPeriod: (minutes: Period) => void;
+}) {
+  const { sample, busy, failed, refresh } = useOverview();
+  const current = sample?.windows.find((w) => w.minutes === period);
+  const through = current?.through ?? 0;
+  const fresh = now > 0 && through > 0 && through <= now + 5000 && now - through <= maxBiasAge;
+  const data = fresh ? current?.stats : null;
+  const total = sample?.symbols.length ?? TRACKED.length;
+  return (
+    <section className={"panel " + s.panel} aria-label="Overall derivatives">
+      <div className={s.head + (busy && (sample || failed) ? " fetch-progress" : "")}>
+        <div className={s.title}>
+          <h2>Overall derivatives</h2>
+          <span>
+            Gate · {data && data.count + " of " + total + " "}USDT perpetuals
+            {data && " · " + clock(through).slice(0, 5) + " UTC"}
+          </span>
+        </div>
+        <div className={s.controls}>
+          <div className="tabs" role="group" aria-label="Overall derivatives window">
+            {periods.map((n) => (
+              <button type="button" key={n} aria-pressed={period === n} onClick={() => setPeriod(n)}>
+                {periodName(n)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-busy={busy}
+            title="Refresh overall derivatives"
+            aria-label="Refresh overall derivatives"
+            disabled={busy}
+            onClick={refresh}
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      {data && sample ? (
+        <Readings
+          data={data}
+          symbols={sample.symbols}
+          period={period}
+          onChoose={onChoose}
+          failed={failed}
+        />
+      ) : busy && !sample && !failed ? (
+        <div className={s.loading}>
+          <LoadingPulse label="Checking market coverage" />
+        </div>
+      ) : (
+        <div className={s.empty} role="status">
+          {through && !fresh
+            ? "The last reading is out of date."
+            : failed
+              ? "The derivatives overview is unavailable."
+              : "No usable reading for " + periodName(period) + "."}{" "}
+          Retrying automatically.
+        </div>
       )}
       <details className={s.details}>
         <summary>
-          How bias works <ChevronDown size={13} />
+          How bias works <ChevronDown size={14} aria-hidden />
         </summary>
         <p>
           At least {sample?.minimum ?? Math.ceil(total * 0.75)} of {total} core perpetuals must have

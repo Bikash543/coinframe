@@ -7,8 +7,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Track crypto markets, test strategies and practise trading.",
     start_url: "/overview",
     display: "standalone",
-    background_color: "#0b121d",
-    theme_color: "#1168d9",
+    background_color: "#050505",
+    theme_color: "#151516",
     icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml" }],
   };
 }

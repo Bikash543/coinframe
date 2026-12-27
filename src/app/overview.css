@@ -113,26 +113,6 @@ html[data-theme="dark"] .theme-switch .theme-sun {
 .direction.negative {
   background: var(--loss-soft, #feebed);
 }
-.whale-bias {
-  margin: 0 19px 16px;
-  padding: 16px 18px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--field, #f9fbfd);
-}
-.whale-bias .balance-bar {
-  height: 9px;
-  margin-top: 15px;
-}
-.whale-bias .bias-caption {
-  font-size: 13px;
-  font-weight: 590;
-}
-.whale-bias p {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 11px 0 0;
-}
 @media (max-width: 1150px) {
   .breadth-panel {
     gap: 15px;
@@ -171,20 +151,7 @@ html[data-theme="dark"] .theme-switch .theme-sun {
     gap: 4px;
     padding: 0 6px;
   }
-  .whale-bias {
-    margin: 0 13px 14px;
-    padding: 12px;
-  }
-  .whale-bias .bias-line {
-    gap: 7px;
-  }
-  .whale-bias .bias-line small {
-    margin-left: 0;
-  }
-  .whale-bias .bias-caption {
-    font-size: 12px;
-    gap: 4px;
-  }
+
 }
 @media (max-width: 400px) {
   .breadth-panel {

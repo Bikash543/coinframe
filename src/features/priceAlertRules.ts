@@ -1,8 +1,12 @@
 import type { Ticker } from "@/lib/market";
+import { movedToGate } from "../lib/spotCatalog.mjs";
+import assets from "../lib/assets.json" with { type: "json" };
 
-type Quote = Pick<Ticker, "symbol" | "asOf" | "price">;
+type Quote = Pick<Ticker, "symbol" | "asOf" | "price" | "source">;
+const primaryVenues = new Map(assets.map(({ symbol, venue }) => [symbol, movedToGate.has(symbol) ? "Gate" : venue]));
 export type Rule = { symbol: string; above: boolean; target: number };
-export type Active = Rule & { since: number; waiting: boolean };
+// Keep waiting true while pending so older tabs also require a reset before a hit.
+export type Active = Rule & { since: number; waiting: boolean; pending?: true };
 export type Hit = Rule & { time: number; price: number };
 export type AlertBook = { active: Active[]; history: Hit[] };
 export const maxActive = 50;
@@ -13,8 +17,14 @@ export const keyFor = (owner: string | null) => "coinframe.price-alerts.v1." + (
 export const ruleId = (r: Rule) => [r.symbol, r.above, r.target].join(":");
 
 export function fresh(q: Quote | undefined, now: number): q is Quote {
+  if (!q || !validTime(now) || !positive(q.price) || !validTime(q.asOf)) return false;
+  const venue = primaryVenues.get(q.symbol);
+  // The original primary feed omits source. Display feeds can carry other venues.
   return (
-    !!q && positive(q.price) && validTime(q.asOf) && now - q.asOf <= 30_000 && q.asOf - now <= 5_000
+    venue !== undefined &&
+    (q.source === undefined || q.source === venue) &&
+    now - q.asOf <= 30_000 &&
+    q.asOf - now <= 5_000
   );
 }
 export function parseTarget(text: string) {
@@ -40,12 +50,15 @@ export function readAlerts(raw: string | null, symbols: ReadonlySet<string>): Al
           !valid(row) ||
           !validTime(row.since) ||
           typeof row.waiting !== "boolean" ||
+          (row.pending !== undefined && (row.pending !== true || !row.waiting)) ||
           seen.has(ruleId(row))
         )
           continue;
         const { symbol, above, target, since, waiting } = row;
         seen.add(ruleId(row));
-        active.push({ symbol, above, target, since, waiting });
+        const restored: Active = { symbol, above, target, since, waiting };
+        if (row.pending) restored.pending = true;
+        active.push(restored);
       }
     if (Array.isArray(input?.history))
       for (const row of input.history) {
@@ -63,15 +76,19 @@ export function readAlerts(raw: string | null, symbols: ReadonlySet<string>): Al
 
 export function arm(book: AlertBook, rule: Rule, quote: Quote | undefined, now: number): AlertBook {
   if (
-    !fresh(quote, now) ||
-    quote.symbol !== rule.symbol ||
+    !validTime(now) ||
+    !primaryVenues.has(rule.symbol) ||
+    typeof rule.above !== "boolean" ||
+    (quote !== undefined && (!fresh(quote, now) || quote.symbol !== rule.symbol)) ||
     !positive(rule.target) ||
     book.active.length >= maxActive ||
     book.active.some((a) => ruleId(a) === ruleId(rule))
   )
     return book;
   const { symbol, target, above } = rule;
-  const next = { symbol, target, above, since: quote.asOf, waiting: reached(rule, quote.price) };
+  const next: Active = quote
+    ? { symbol, target, above, since: quote.asOf, waiting: reached(rule, quote.price) }
+    : { symbol, target, above, since: now, waiting: true, pending: true };
   return { ...book, active: [next, ...book.active] };
 }
 
@@ -83,18 +100,21 @@ export function evaluate(book: AlertBook, quotes: ReadonlyMap<string, Quote>, no
   const active: Active[] = [];
   for (const row of book.active) {
     const q = quotes.get(row.symbol);
-    if (
-      !fresh(q, now) ||
-      q.symbol !== row.symbol ||
-      q.asOf <= row.since ||
-      row.waiting === reached(row, q.price)
-    ) {
+    if (!fresh(q, now) || q.symbol !== row.symbol || q.asOf <= row.since) {
+      active.push(row);
+      continue;
+    }
+    const onTargetSide = reached(row, q.price);
+    if (!row.pending && row.waiting === onTargetSide) {
       active.push(row);
       continue;
     }
     changed = true;
-    if (row.waiting) active.push({ ...row, since: q.asOf, waiting: false });
-    else
+    if (row.pending || row.waiting) {
+      // A first observation establishes the side. It cannot prove a crossing.
+      const { symbol, target, above } = row;
+      active.push({ symbol, target, above, since: q.asOf, waiting: onTargetSide });
+    } else
       hits.push({
         symbol: row.symbol,
         above: row.above,

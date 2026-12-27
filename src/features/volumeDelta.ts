@@ -14,27 +14,11 @@ function newest(a: Trade, b: Trade) {
   return y.length - x.length || (x < y ? 1 : x > y ? -1 : 0);
 }
 
-export function volumeDelta(trades: Trade[], symbol: string, size: SampleSize, now: number) {
-  if (!Number.isFinite(now) || now <= 0 || !sampleSizes.includes(size)) return null;
-  const sample = trades
-    .filter((t) => {
-      if (t.symbol !== symbol || !t.id || (t.side !== "buy" && t.side !== "sell")) return false;
-      const amount = t.price * t.qty;
-      return (
-        t.time > 0 &&
-        t.time <= now + 5000 &&
-        Number.isSafeInteger(t.time) &&
-        t.price > 0 &&
-        t.qty > 0 &&
-        amount > 0 &&
-        Number.isFinite(amount)
-      );
-    })
-    .sort(newest);
+function summarize(sample: Trade[], size: SampleSize, cutoff = Infinity) {
   const seen = new Set<string>();
   const latest: Trade[] = [];
   for (const t of sample) {
-    if (seen.has(t.id)) continue;
+    if (t.time > cutoff || seen.has(t.id)) continue;
     seen.add(t.id);
     latest.push(t);
     if (latest.length === size) break;
@@ -65,6 +49,51 @@ export function volumeDelta(trades: Trade[], symbol: string, size: SampleSize, n
     delta: last.delta,
     start: points[0].time,
     end: last.time,
-    stale: now - last.time > 90_000,
   };
+}
+
+// The clock advances independently of the trade tape. Reuse the same points
+// until a new tape arrives or a future-dated trade enters the allowed window.
+export function prepareVolumeDelta(trades: Trade[], symbol: string, size: SampleSize) {
+  const sample = trades
+    .filter((t) => {
+      if (
+        t?.symbol !== symbol ||
+        typeof t.id !== "string" ||
+        !t.id.trim() ||
+        (t.side !== "buy" && t.side !== "sell") ||
+        !Number.isSafeInteger(t.time) ||
+        t.time <= 0 ||
+        t.time > 8.64e15 ||
+        !Number.isFinite(t.price) ||
+        !Number.isFinite(t.qty) ||
+        t.price <= 0 ||
+        t.qty <= 0
+      )
+        return false;
+      const amount = t.price * t.qty;
+      return amount > 0 && Number.isFinite(amount);
+    })
+    .sort(newest);
+  const totals = summarize(sample, size);
+  return (now: number) => {
+    if (!Number.isFinite(now) || now <= 0 || !sampleSizes.includes(size) || !sample.length) return null;
+    const cutoff = now + 5000;
+    const data = sample[0].time <= cutoff ? totals : summarize(sample, size, cutoff);
+    return data && { ...data, stale: now - data.end > 90_000 };
+  };
+}
+
+export function volumeDelta(trades: Trade[], symbol: string, size: SampleSize, now: number) {
+  return prepareVolumeDelta(trades, symbol, size)(now);
+}
+
+export function tradeAge(time: number, now: number) {
+  const seconds = Math.floor((now - time) / 1000);
+  if (seconds <= 0) return "just now";
+  if (seconds < 60) return seconds + "s ago";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + (seconds % 60) + "s ago";
+  if (seconds < 86400)
+    return Math.floor(seconds / 3600) + "h " + (Math.floor(seconds / 60) % 60) + "m ago";
+  return Math.floor(seconds / 86400) + "d ago";
 }

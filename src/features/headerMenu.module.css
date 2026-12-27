@@ -1,0 +1,22 @@
+.menu > summary {
+  min-width: 44px;
+  min-height: 44px;
+  margin-inline: -4px -8px;
+  border-radius: 7px;
+}
+
+.menu > div {
+  max-height: max(4rem, calc(100dvh - 80px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.menu a {
+  border-radius: 5px;
+}
+
+.menu summary:focus-visible,
+.menu a:focus-visible {
+  outline-color: #85c0ff;
+  outline-offset: -3px;
+}

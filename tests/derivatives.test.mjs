@@ -100,6 +100,28 @@ test("minute statistics are sorted, deduplicated and reject partial, off-grid or
   assert.equal(parseContractStats(rows, now).length, 300);
 });
 
+test("conflicting minute statistics leave a gap in any order, even with a third copy", () => {
+  const current = { ...bar, mark_price: 100, long_taker_size: 5, short_taker_size: 3 };
+  const equal = { ...current, time: String(bar.time), mark_price: "100.0", long_liq_usd_new: "0" };
+  assert.deepEqual(parseContractStats([current, equal], now), parseContractStats([current], now));
+  const earlier = { ...bar, time: bar.time - 60 };
+  for (const change of [
+    { open_interest_usd: 4 },
+    { mark_price: 99 },
+    { long_taker_size: 0 },
+    { short_taker_size: null },
+    { top_short_account: 42 },
+    { short_users: 12387 },
+    { long_liq_usd_new: 1 },
+    { short_liq_usd_new: 1 },
+  ]) {
+    const conflict = { ...current, ...change };
+    for (const rows of [[current, conflict, equal], [conflict, equal, current]]) {
+      assert.deepEqual(parseContractStats([earlier, ...rows], now), parseContractStats([earlier], now));
+    }
+  }
+});
+
 const contract = {
   name: "BTC_USDT",
   type: "direct",

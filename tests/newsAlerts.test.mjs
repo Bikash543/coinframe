@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { trackNews } from "../src/lib/newsAlerts.ts";
+import { queueNews, trackNews } from "../src/lib/newsAlerts.ts";
 import { headlineTone } from "../src/lib/newsTone.ts";
 
 const start = Date.UTC(2026, 8, 10, 12);
@@ -64,4 +64,55 @@ test("bursts stay compact and storage errors never break alerts", () => {
   tracker.update([], start);
   assert.deepEqual(tracker.update(rows, start + 5_000), rows.slice(1).reverse());
   assert.deepEqual(tracker.update(rows, start + 6_000), []);
+});
+
+test("tracking variants stay silent while distinct story IDs remain eligible", () => {
+  let writes = 0;
+  const tracker = trackNews({
+    getItem: () => JSON.stringify([article("news?lang=en&id=2&UTM_Source=rss#top", 0).url]),
+    setItem: () => writes++,
+  });
+  tracker.update([], start);
+  const original = article("news?lang=en&id=3&gclid=promo", 1_000);
+  const variants = [
+    article("news?id=2&lang=en&fbclid=link", 1_000),
+    original,
+    article("news?id=3&lang=en#top", 1_000),
+  ];
+  assert.deepEqual(tracker.update(variants, start + 2_000), [original]);
+  assert.deepEqual(tracker.update(variants, start + 3_000), []);
+  assert.equal(writes, 1);
+});
+
+test("resume honors the exact reconnect time and keeps an uninitialized feed quiet", () => {
+  const tracker = trackNews();
+  tracker.resume(start);
+  assert.deepEqual(tracker.update([article("first", 1_000)], start + 1_100), []);
+  tracker.resume(start + 5_950);
+  const fresh = article("new", 6_000);
+  assert.deepEqual(tracker.update([article("offline", 5_000), fresh], start + 7_000), [fresh]);
+});
+
+test("paused alerts keep the current story and show only the freshest eligible stories next", () => {
+  const current = article("reading", 0);
+  const pending = article("waiting", 30_000);
+  const delayed = article("delayed", 1_000);
+  const fresh = article("fresh", 60_000);
+  const queue = queueNews([fresh, delayed], start + 65_000, [current, pending]);
+  assert.deepEqual(queue, [current, fresh, pending]);
+  assert.deepEqual(queueNews(queue.slice(1), start + 345_000), [fresh]);
+  assert.deepEqual(queueNews(queue.slice(1), start + 361_000), []);
+});
+
+test("malformed article fields cannot reserve a valid story's URL", () => {
+  const tracker = trackNews();
+  tracker.update([], start);
+  const story = article("ok", 1_000);
+  const broken = [
+    { ...story, title: " " },
+    { ...story, source: 42 },
+    { ...story, url: "https://user@example.com/path" },
+    { ...story, url: "not-a-link" },
+  ];
+  assert.deepEqual(tracker.update([...broken, story], start + 2_000), [story]);
 });

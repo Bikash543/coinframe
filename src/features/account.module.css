@@ -27,7 +27,7 @@
   background: var(--soft);
 }
 .switcher button {
-  height: 40px;
+  min-height: 44px;
   color: var(--body);
 }
 .switcher button[aria-pressed="true"] {
@@ -89,11 +89,12 @@
 }
 .primary {
   min-height: 44px;
-  color: white;
-  background: #0b64cb;
+  color: var(--surface);
+  background: var(--blue);
   font-size: 14px;
 }
 .secondary {
+  min-height: 44px;
   padding: 9px 14px;
   color: var(--blue);
   background: var(--accent-soft, #edf5ff);
@@ -168,22 +169,24 @@
   border-radius: 8px;
   border: 1px solid var(--line);
 }
+.risk p {
+  font-size: 13px;
+}
 .risk label {
   display: flex;
+  min-height: 44px;
   gap: 9px;
-  align-items: flex-start;
+  align-items: center;
   cursor: pointer;
-  font-size: 12.5px;
   line-height: 1.5;
   font-weight: 570;
 }
 .risk input {
   accent-color: var(--blue);
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   flex: none;
-  cursor: pointer;
-  margin-top: 1px;
+  cursor: inherit;
 }
 
 .standalone .control input {
@@ -205,7 +208,7 @@
   gap: 10px;
   min-height: 46px;
   font-size: 14px;
-  border: 1px solid #b8c2d0;
+  border: 1px solid #747775;
 }
 .panel .google:focus-visible {
   outline: 3px solid var(--blue);
@@ -214,6 +217,21 @@
 .panel .primary:disabled,
 .panel .google:disabled {
   opacity: 0.7;
+}
+.risk ~ .primary {
+  /* Text and background reverse contrast when consent changes. */
+  transition: none;
+}
+.risk ~ .primary:disabled {
+  color: var(--muted);
+  background: var(--soft);
+  opacity: 1;
+}
+.panel .google[aria-busy="true"],
+.panel[aria-busy="true"] .risk label,
+.panel[aria-busy="true"] .risk ~ .primary {
+  cursor: progress;
+  opacity: 1;
 }
 .panel .signupHint {
   color: var(--body);

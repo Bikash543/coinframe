@@ -1,9 +1,25 @@
-import type { Account } from "./engine";
+import type { Account, Exits } from "./engine";
 
 type Fill = { time: number; buy: boolean; count: number };
 type Tone = "buy" | "sell" | "neutral";
 type Level = { price: number; title: string; tone: Tone };
 export type PaperChart = { fills: Fill[]; levels: Level[] };
+
+const labels = ["Long", "Short", "Buy limit", "Sell limit", "TP", "SL"] as const;
+type Label = (typeof labels)[number];
+type Counts = Partial<Record<Label, number>>;
+
+// Keep shared entry and exit labels in the same order when tickets close or reorder.
+function title(counts: Counts) {
+  let text = "";
+  for (const label of labels) {
+    const n = counts[label];
+    if (!n) continue;
+    if (text) text += " / ";
+    text += n > 1 ? label + " ×" + n : label;
+  }
+  return text;
+}
 
 export function paperChart(
   account: Account,
@@ -11,24 +27,34 @@ export function paperChart(
   interval: number,
   focusedId?: string,
 ): PaperChart {
-  const fills = new Map<string, Fill>();
-  const levels = new Map<number, { names: Map<string, number>; tone: Tone }>();
+  const fills = new Map<number, Fill>();
+  const levels = new Map<number, { counts: Counts; tone: Tone }>();
+  const span = interval * 60_000;
+  const validInterval = Number.isSafeInteger(interval) && interval > 0 && Number.isSafeInteger(span);
 
   function fill(ms: number, buy: boolean) {
-    // Match useMarket's candle start in UTC seconds. Opposite sides use opposite arrows.
-    const time = Math.floor(ms / (interval * 60000)) * interval * 60;
-    const key = time + "-" + buy;
+    if (!validInterval || !Number.isSafeInteger(ms) || ms < 0) return;
+    // One arrow per direction per UTC candle, even for simultaneous entries and exits.
+    const candle = Math.floor(ms / span);
+    const key = candle * 2 + Number(buy);
     const existing = fills.get(key);
     if (existing) existing.count++;
-    else fills.set(key, { time, buy, count: 1 });
+    else fills.set(key, { time: candle * interval * 60, buy, count: 1 });
   }
 
-  function level(price: number | undefined, name: string, tone: Tone) {
-    if (!price) return;
-    const group = levels.get(price) ?? { names: new Map<string, number>(), tone };
-    if (group.tone !== tone) group.tone = "neutral";
-    group.names.set(name, (group.names.get(name) ?? 0) + 1);
-    levels.set(price, group);
+  function level(price: number | undefined, name: Label, tone: Tone) {
+    if (price === undefined || !Number.isFinite(price) || price <= 0) return;
+    let group = levels.get(price);
+    if (!group) {
+      group = { counts: {}, tone };
+      levels.set(price, group);
+    } else if (group.tone !== tone) group.tone = "neutral";
+    group.counts[name] = (group.counts[name] ?? 0) + 1;
+  }
+
+  function exits(order: Exits) {
+    level(order.takeProfit, "TP", "buy");
+    level(order.stopLoss, "SL", "sell");
   }
 
   for (const trade of account.history) {
@@ -36,27 +62,29 @@ export function paperChart(
     fill(trade.opened, trade.side === "Long");
     fill(trade.closed, trade.side === "Short");
   }
-  for (const order of [...account.positions, ...account.pending]) {
-    if (order.symbol !== symbol) continue;
-    const buy = order.side === "Long";
-    if ("entry" in order) fill(order.opened, buy);
-    // Keep every fill marker, but never merge another ticket into a managed exit.
-    if (focusedId !== undefined && order.id !== focusedId) continue;
-    if ("entry" in order) {
-      level(order.entry, order.side, "neutral");
-    } else {
+  // All positions contribute fills. Only the selected ticket contributes editable levels.
+  const all = focusedId === undefined;
+  let levelsComplete = focusedId === "new";
+  for (const position of account.positions) {
+    if (position.symbol !== symbol) continue;
+    fill(position.opened, position.side === "Long");
+    if (levelsComplete || (!all && position.id !== focusedId)) continue;
+    level(position.entry, position.side, "neutral");
+    exits(position);
+    if (!all) levelsComplete = true;
+  }
+  if (!levelsComplete) {
+    for (const order of account.pending) {
+      if (order.symbol !== symbol || (!all && order.id !== focusedId)) continue;
+      const buy = order.side === "Long";
       level(order.limit, buy ? "Buy limit" : "Sell limit", buy ? "buy" : "sell");
+      exits(order);
+      if (!all) break;
     }
-    level(order.takeProfit, "TP", "buy");
-    level(order.stopLoss, "SL", "sell");
   }
 
   return {
-    fills: Array.from(fills.values()).sort((a, b) => a.time - b.time),
-    levels: Array.from(levels, ([price, { names, tone }]) => ({
-      price,
-      tone,
-      title: Array.from(names, ([name, n]) => (n > 1 ? name + " ×" + n : name)).join(" / "),
-    })),
+    fills: Array.from(fills.values()).sort((a, b) => a.time - b.time || Number(a.buy) - Number(b.buy)),
+    levels: Array.from(levels, ([price, { counts, tone }]) => ({ price, tone, title: title(counts) })),
   };
 }

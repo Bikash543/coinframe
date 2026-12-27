@@ -1,6 +1,6 @@
 "use client";
 import { RefreshCw } from "lucide-react";
-import Link from "next/link";
+import Link from "./IntentLink";
 import s from "./account.module.css";
 
 type Props = {
@@ -10,7 +10,7 @@ type Props = {
   setClockOn: (value: boolean) => void;
   visibleLag: boolean;
   setVisibleLag: (value: boolean) => void;
-  reconnect: () => void;
+  reconnect?: () => void;
 };
 
 export default function MarketPreferences({
@@ -32,7 +32,7 @@ export default function MarketPreferences({
     ["UTC clock", "Show UTC in the page header.", clockOn, setClockOn],
     [
       "Feed delay",
-      "Estimated Binance delay. Device clock differences can affect it.",
+      "Median delay for recent Binance updates on the active market. The exchange clock is estimated.",
       visibleLag,
       setVisibleLag,
     ],
@@ -70,10 +70,10 @@ export default function MarketPreferences({
         </label>
       ))}
       <div>
-        <button className="control" type="button" onClick={reconnect}>
+        {reconnect && <button className="control" type="button" onClick={reconnect}>
           <RefreshCw size={14} aria-hidden />
           Reconnect feed
-        </button>
+        </button>}
         <Link className="link" href="/privacy">
           Privacy policy
         </Link>

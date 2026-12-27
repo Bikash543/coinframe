@@ -1,3 +1,4 @@
+import { maxLeverage, validLeverage } from "./simulationLimits.mjs";
 import type { Candle } from "@/lib/market";
 import type { Strategy, Operand, Condition, Clause } from "./strategyText";
 
@@ -11,6 +12,7 @@ export type TestSettings = {
   reward: number;
   fee: number;
   slippageBps?: number;
+  maxHoldBars?: number; // 0 leaves the strategy in charge of exits.
 };
 
 export type BacktestResult = {
@@ -46,8 +48,8 @@ function validate(settings: TestSettings, side: Strategy["side"], minutes: numbe
   )
     throw Error("Choose a valid interval and date range.");
   if (!Number.isFinite(balance) || balance <= 0) throw Error("Enter a positive starting balance.");
-  if (!Number.isInteger(leverage) || leverage < 1 || leverage > 20)
-    throw Error("Choose whole-number leverage from 1× to 20×.");
+  if (!validLeverage(leverage))
+    throw Error("Choose whole-number leverage from 1× to " + maxLeverage + "×.");
   if (!Number.isFinite(risk) || risk <= 0 || risk > 100)
     throw Error("Risk must be above 0% and at most 100%.");
   if (!Number.isFinite(stop) || stop <= 0 || stop >= 100 / leverage)
@@ -63,6 +65,9 @@ function validate(settings: TestSettings, side: Strategy["side"], minutes: numbe
     throw Error("Fees must be between 0% and 5% per side.");
   if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100)
     throw Error("Use 0 to 100 whole basis points of slippage per market fill.");
+  const { maxHoldBars = 0 } = settings;
+  if (!Number.isSafeInteger(maxHoldBars) || maxHoldBars < 0 || maxHoldBars > 288)
+    throw Error("Use 1 to 288 candles for a timed exit, or 0 to turn it off.");
   if (side !== "Long" && side !== "Short") throw Error("Choose a long or short strategy.");
 }
 
@@ -258,6 +263,13 @@ function reached(price: number, level: number, direction: number) {
   return direction * (price - level) >= -tolerance;
 }
 
+// Subtracting decimal fills can leave a fraction of a quote tick at fee
+// break-even. Avoid counting that rounding error as a win or a loss.
+function afterFees(gross: number, fees: number, size: number) {
+  const profit = gross - fees;
+  return gross > 0 && fees > 0 && Math.abs(profit) <= 8 * Number.EPSILON * size ? 0 : profit;
+}
+
 export function firstPosition(settings: TestSettings, side: Strategy["side"]) {
   const size = sizing(settings, side, settings.balance);
   const d = side === "Long" ? 1 : -1;
@@ -273,7 +285,7 @@ export function firstPosition(settings: TestSettings, side: Strategy["side"]) {
   const distance = Math.min(1 / settings.leverage, trigger + slip * (1 - d * trigger));
   // A profit target is a resting limit. Stop exits are market orders.
   const loss = size.amount * (distance + rate * (2 - d * distance));
-  const gain = size.amount * (target - rate * (2 + d * target));
+  const gain = afterFees(size.amount * target, size.amount * rate * (2 + d * target), size.amount);
   const netReward = !immediateStop && gain > 0 ? gain / loss : null;
   return { ...size, loss, gain, netReward, immediateStop };
 }
@@ -286,9 +298,17 @@ export function simulate(
 ): BacktestResult {
   validate(settings, rules.side, minutes);
   const step = minutes * 60;
-  const { start, end, balance, leverage, stop, reward, fee } = settings;
-  const { first, length } = windowBars(bars, start, end, step);
-  const { enter, leave } = compile(bars, length, rules);
+  const { first, length } = windowBars(bars, settings.start, settings.end, step);
+  return execute(bars, step, rules, settings, first, length, compile(bars, length, rules));
+}
+
+// All readers are causal. Reuse the same indicator arrays across validation
+// runs, but give each run a fresh portfolio and an independent signal window.
+function execute(
+  bars:Candle[], step:number, rules:Strategy, settings:TestSettings, first:number, length:number,
+  {enter,leave}:ReturnType<typeof compile>,
+):BacktestResult {
+  const {balance,leverage,stop,reward,fee,maxHoldBars=0}=settings;
   const d = rules.side === "Long" ? 1 : -1;
   const rate = fee / 100;
   const slip = (settings.slippageBps ?? 0) / 10000;
@@ -316,19 +336,28 @@ export function simulate(
     )
       throw Error("Position size or price is outside the supported numeric range.");
     slippageCost += size * (Math.abs(entry - b.open) / entry);
-    return { from: b.time, entry, size, stopPrice, target, liquidation };
+    return {
+      from: b.time,
+      entry,
+      size,
+      stopPrice,
+      target,
+      liquidation,
+      pendingExit: false,
+      lastClose: b.open,
+    };
   }
 
   type Position = ReturnType<typeof open>;
-  function net(p: Position, price: number) {
-    return p.size * d * ((price - p.entry) / p.entry) - p.size * rate;
+  function net(p: Position, price: number, exitFee = 0) {
+    return afterFees(p.size * d * ((price - p.entry) / p.entry), p.size * rate + exitFee, p.size);
   }
 
   function close(
     p: Position,
     reference: number,
     exitBar: number,
-    reason: "Stop loss" | "Take profit" | "Exit rule" | "End of test",
+    reason: "Stop loss" | "Take profit" | "Exit rule" | "Time limit" | "End of test",
     at: "open" | "close",
   ) {
     const to = at === "open" ? exitBar : exitBar + step;
@@ -341,7 +370,7 @@ export function simulate(
     slippageCost += p.size * (Math.max(0, d * (reference - exit)) / p.entry);
     const exitFee = p.size * rate * (exit / p.entry);
     const paid = p.size * rate + exitFee;
-    const pnl = net(p, exit) - exitFee;
+    const pnl = net(p, exit, exitFee);
     // Avoid opening another position with a floating-point residue after liquidation.
     const profit = cash + pnl <= Number.EPSILON * cash * 64 ? -cash : pnl;
     if (
@@ -375,8 +404,17 @@ export function simulate(
   for (let i = first; i < length; i++) {
     const b = bars[i];
     // Signals must come from eligible closed bars, never the warm-up or the fill bar.
-    const leaveAtOpen = i > first && held && leave(i - 1);
-    if (!held && i > first && cash > 0 && b.volume > 0 && enter(i - 1)) held = open(b);
+    if (held) held.pendingExit ||= leave(i - 1);
+    if (b.volume === 0) {
+      // No trade printed. Skip new entries and carry a pending exit to the next
+      // traded open. A final valuation still uses the last available close.
+      if (held && i === length - 1) {
+        close(held, held.lastClose, b.time, "End of test", "close");
+        record(cash);
+      } else record(curve[curve.length - 1]);
+      continue;
+    }
+    if (!held && i > first && cash > 0 && enter(i - 1)) held = open(b);
     if (held) {
       const p = held;
       const adverse = d === 1 ? b.low : b.high;
@@ -385,11 +423,17 @@ export function simulate(
       // still receive the target, and a bar touching both levels hits the stop first.
       if (reached(b.open, p.stopPrice, -d)) close(p, b.open, b.time, "Stop loss", "open");
       else if (reached(b.open, p.target, d)) close(p, p.target, b.time, "Take profit", "open");
-      else if (leaveAtOpen) close(p, b.open, b.time, "Exit rule", "open");
+      // A time limit reached on an empty bar waits for the next tradable open.
+      else if (maxHoldBars && b.time - p.from >= maxHoldBars * step)
+        close(p,b.open,b.time,"Time limit","open");
+      else if (p.pendingExit) close(p, b.open, b.time, "Exit rule", "open");
       else if (reached(adverse, p.stopPrice, -d)) close(p, p.stopPrice, b.time, "Stop loss", "close");
       else if (reached(favorable, p.target, d)) close(p, p.target, b.time, "Take profit", "close");
+      else if (maxHoldBars && b.time + step - p.from >= maxHoldBars * step)
+        close(p,b.close,b.time,"Time limit","close");
       else if (i === length - 1) close(p, b.close, b.time, "End of test", "close");
       else {
+        p.lastClose = b.close;
         record(cash + net(p, b.close));
         continue;
       }
@@ -398,4 +442,59 @@ export function simulate(
     record(cash);
   }
   return { cash, drawdown, fees, slippageCost, trades, curve, count: length - first };
+}
+
+type ValidationRun = {
+  bars: number;
+  trades: number;
+  wins: number;
+  net: number;
+  returnPct: number;
+  drawdownPct: number;
+  costs: number;
+};
+export type Stability = {
+  split: number | null;
+  earlier: ValidationRun | null;
+  later: ValidationRun | null;
+  stress: ValidationRun | null;
+  stressFee: number;
+  stressSlippage: number;
+  skipped: string | null;
+};
+
+export function simulateWithChecks(
+  bars:Candle[], minutes:number, rules:Strategy, settings:TestSettings,
+): { result:BacktestResult; checks:Stability } {
+  validate(settings,rules.side,minutes);
+  const step=minutes*60;
+  const {first,length}=windowBars(bars,settings.start,settings.end,step);
+  const signals=compile(bars,length,rules);
+  const result=execute(bars,step,rules,settings,first,length,signals);
+  const checks:Stability={
+    split:null,earlier:null,later:null,stress:null,skipped:null,
+    stressFee:Math.min(5,Number((settings.fee+0.02).toFixed(12))),
+    stressSlippage:Math.min(100,(settings.slippageBps??0)+2),
+  };
+  function assess(a:number,b:number,values:TestSettings):ValidationRun {
+    const row=execute(bars,step,rules,values,a,b,signals);
+    return {
+      bars:b-a,trades:row.trades.length,wins:row.trades.filter(trade=>trade.profit>0).length,
+      net:row.cash-settings.balance,returnPct:100*(row.cash/settings.balance-1),
+      drawdownPct:100*row.drawdown,costs:row.fees+row.slippageCost,
+    };
+  }
+  const pivot=first+Math.floor((length-first)*7/10);
+  if(pivot-first>=2 && length-pivot>=2) {
+    checks.split=bars[pivot].time;
+    checks.earlier=assess(first,pivot,settings);
+    checks.later=assess(pivot,length,settings);
+  }
+  const higher={...settings,fee:checks.stressFee,slippageBps:checks.stressSlippage};
+  if(higher.fee===settings.fee && higher.slippageBps===settings.slippageBps)
+    checks.skipped="Trading costs are already at the model limit.";
+  else if(firstPosition(higher,rules.side).immediateStop)
+    checks.skipped="The higher entry slippage would trigger the stop immediately.";
+  else checks.stress=assess(first,length,higher);
+  return {result,checks};
 }

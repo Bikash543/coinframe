@@ -2,7 +2,9 @@ import type { Candle } from "@/lib/market";
 
 const step = 5 * 60;
 const header = "time,open,high,low,close,volume";
-const decimal = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+const headerPattern = new RegExp("^" + header + "(?:\\r?\\n|$)");
+const decimal = /(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/;
+const rowPattern = "(\\d+)" + ("," + decimal.source).repeat(5) + "(?:\\r?\\n|$)";
 
 function validate(bar: Candle, previous: Candle | undefined, row: number) {
   const { time, open, high, low, close, volume } = bar;
@@ -31,20 +33,27 @@ function validate(bar: Candle, previous: Candle | undefined, row: number) {
 }
 
 export function readCandles(csv: string): Candle[] {
-  const rows = csv.split(/\r?\n/);
-  if (rows.at(-1) === "") rows.pop();
-  if (rows[0] !== header) throw Error("Expected archive CSV header " + header);
-  if (rows.length === 1) throw Error("No candles in archive");
+  const start = headerPattern.exec(csv)?.[0].length;
+  if (!start) throw Error("Expected archive CSV header " + header);
+  if (start === csv.length) throw Error("No candles in archive");
 
+  // Sticky matching avoids splitting the entire CSV into lines and never skips an invalid row.
+  const record = new RegExp(rowPattern, "y");
+  record.lastIndex = start;
   const bars: Candle[] = [];
-  for (let i = 1; i < rows.length; i++) {
-    const fields = rows[i].split(",");
-    if (fields.length !== 6 || !/^\d+$/.test(fields[0]) || !fields.every((s) => decimal.test(s))) {
-      throw Error("Expected six numeric CSV fields at row " + (i + 1));
-    }
-    const [time, open, high, low, close, volume] = fields.map(Number);
-    const bar = { time, open, high, low, close, volume };
-    validate(bar, bars.at(-1), i + 1);
+  while (record.lastIndex < csv.length) {
+    const row = bars.length + 2;
+    const fields = record.exec(csv);
+    if (!fields) throw Error("Expected six numeric CSV fields at row " + row);
+    const bar = {
+      time: Number(fields[1]),
+      open: Number(fields[2]),
+      high: Number(fields[3]),
+      low: Number(fields[4]),
+      close: Number(fields[5]),
+      volume: Number(fields[6]),
+    };
+    validate(bar, bars[bars.length - 1], row);
     bars.push(bar);
   }
   return bars;

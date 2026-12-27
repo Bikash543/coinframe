@@ -1,0 +1,163 @@
+.list {
+  container-type: inline-size;
+  max-height: clamp(390px, 57vh, 720px);
+  overflow: auto;
+  scroll-padding-block: 60px 20px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.list table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  text-align: right;
+}
+.list thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+}
+.list th {
+  font-weight: 560;
+}
+.list :is(th, td) {
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.list tbody tr:last-child > * {
+  border: 0;
+}
+.list button {
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+}
+.list thead button {
+  gap: 4px;
+}
+.list thead th:not(:first-child) button {
+  justify-content: flex-end;
+}
+.list thead th[aria-sort],
+.list thead button:hover,
+.list tbody tr:is(:hover, :focus-within) b {
+  color: var(--blue);
+}
+.list thead button:focus-visible {
+  outline-offset: -2px;
+}
+.list tbody tr {
+  position: relative;
+}
+.list tbody tr:is(:hover, :focus-within) {
+  background: var(--hover);
+}
+/* Keep the full row clickable with one native chart button per market. */
+.list tbody button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.list tbody button:focus-visible {
+  outline: none;
+}
+.list tbody button:focus-visible::after {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.position {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 460;
+  min-width: 3ch;
+  text-align: right;
+}
+.compact {
+  display: none;
+}
+
+@container (max-width: 610px) {
+  .list :is(th, td) {
+    padding-inline: 7px;
+  }
+  .list table,
+  .list :global(.delta) {
+    font-size: 12px;
+  }
+  .list button {
+    gap: 4px;
+  }
+  .full {
+    display: none;
+  }
+  .compact {
+    display: inline;
+  }
+}
+
+@container (max-width: 470px) {
+  .list tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1.9fr) 1fr 1fr;
+    grid-template-areas: "symbol change volume" "price change volume";
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .list tbody tr:last-child,
+  .list :is(th, td) {
+    border: 0;
+  }
+  .list tr > :nth-child(2) {
+    grid-area: price;
+    text-align: left;
+    color: var(--muted);
+  }
+  .list tr > :nth-child(3) {
+    grid-area: change;
+  }
+  .list tr > :nth-child(4) {
+    grid-area: volume;
+  }
+  .list thead th:nth-child(2) button {
+    justify-content: flex-start;
+  }
+  .list thead button {
+    min-height: 48px;
+  }
+  .list button,
+  .list thead th:nth-child(-n + 2) button {
+    min-height: 25px;
+  }
+  .list tbody td:nth-child(2) {
+    padding-left: calc(7px + 3ch + 4px);
+    font-size: 11px;
+  }
+  .list b,
+  .list td {
+    overflow-wrap: anywhere;
+  }
+  .list :global(.coin) {
+    display: none;
+  }
+}
+
+@container (max-width: 330px) {
+  .list :is(th, td) {
+    padding-inline: 4px;
+  }
+  .list thead,
+  .list :global(.delta) {
+    font-size: 11px;
+  }
+  .list tbody td:nth-child(2) {
+    padding-left: calc(4px + 3ch + 4px);
+  }
+}

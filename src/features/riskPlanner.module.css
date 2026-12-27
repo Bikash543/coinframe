@@ -1,0 +1,59 @@
+.market,.market button,.row,.group,.entry,.fees summary,.about summary {display:flex;align-items:center;}
+.market {gap:10px;flex-wrap:wrap;padding:14px 19px;font-size:13px;color:var(--muted);}
+.market button {gap:7px;font-weight:590;}
+.market button:first-child {font-size:15px; color:var(--ink); margin-right:9px;}
+.market button:first-child:hover,.market button:last-child {color:var(--blue);}
+.market button:last-child {margin-left:auto;min-height:30px;}
+.market b {font-size:15px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;}
+.layout {display:grid; grid-template-columns:minmax(0,.96fr) minmax(0,1.04fr);align-items:start;gap:var(--gap);}
+.plan {display:grid;gap:18px;padding:20px;color:var(--body);font-size:13px;font-weight:510;}
+.plan h3 {font-size:14px;font-weight:585;color:var(--ink);}
+.row {justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.group {padding:3px;gap:4px;background:var(--soft);border-radius:7px;}
+.group button {font-size:12px;font-weight:570;color:var(--muted);border-radius:5px; padding:6px 14px;}
+.group button[aria-pressed="true"] {color:var(--blue);background:var(--accent-soft);}
+.group button:hover {color:var(--ink);}
+.pair {display:grid;grid-template-columns:1fr 1fr;gap:15px;align-items:start;}
+.entry {gap:15px;align-items:end;}
+.entry > button {flex:none;min-height:41px;}
+.field {display:grid;gap:6px;min-width:0;flex:1;}
+.field > span {border:1px solid var(--outline);border-radius:6px;background:var(--field);min-height:41px;display:flex;align-items:center;}
+.field > span:focus-within {border-color:var(--blue);box-shadow:0 0 0 2px var(--accent-soft);}
+.field input {min-width:0;width:100%;padding:9px 4px 9px 11px;outline:0;color:var(--ink);font-variant-numeric:tabular-nums;font-size:14px;}
+.field span span, .field small {font-weight:450;font-size:11.5px; color:var(--muted);overflow-wrap:anywhere;}
+.field span span {padding:0 9px 0 2px;white-space:nowrap;flex:none;}
+.slide {display:grid;gap:4px;}
+.slide input {width:100%;accent-color:var(--blue);cursor:pointer;height:20px;}
+.slide output {font-weight:620;color:var(--blue);}
+.slide button {font-size:11.5px; padding:3px; color:var(--muted);font-variant-numeric:tabular-nums;}
+.slide button[aria-pressed="true"], .slide button:hover {color:var(--blue);font-weight:600;}
+.fees {border-top:1px solid var(--line);padding-top:14px;}
+.fees summary, .about summary {cursor:pointer;color:var(--blue);gap:10px;list-style:none;font-weight:550;min-height:30px;overflow-wrap:anywhere;}
+.fees summary svg, .about summary svg {flex:none;}
+.fees[open] summary svg,.about[open] summary svg {transform:rotate(180deg);}
+.fees[open] summary{margin-bottom:12px;}
+.fees summary::-webkit-details-marker, .about summary::-webkit-details-marker{display:none;}
+.result {display:grid;gap:14px;min-width:0;}
+.result > button {width:100%;justify-content:center;min-height:42px;}
+.result > button:disabled {opacity:.55; cursor:not-allowed;}
+.result > p, .about, .notice {font-size:12.5px;color:var(--muted);line-height:1.62;}
+.notice{color:var(--blue);}
+.about {max-width:96ch;}
+.about p {margin:6px 0;}
+@media(max-width:955px) {
+  .layout {grid-template-columns:100%;}
+  .field input {font-size:16px;}
+}
+@media(max-width:520px) {
+  .plan{gap:14px;padding:14px;font-size:12px;}
+  .market {padding:12px 14px;gap:6px;}
+  .market button:first-child{font-size:13px;}
+  .market button:last-child{margin-left:0;}
+  .pair,.entry{gap:10px;}
+  .group button{padding:6px 9px;}
+  .entry > button{font-size:12px; padding-inline:8px;}
+  .field input{padding-left:8px;}
+  .field span span {font-size:10px;padding-right:6px;}
+  .field small {font-size:11px;}
+  .slide .row{gap:2px;}
+}

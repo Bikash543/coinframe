@@ -35,7 +35,7 @@ function listen(contract: string, publish: (state: PerpetualFeed) => void) {
 
   function retry() {
     disconnect();
-    if (!navigator.onLine) return;
+    if (!navigator.onLine || document.hidden) return;
     timer = window.setTimeout(connect, backoff + Math.random() * 500);
     backoff = Math.min(backoff * 2, 30_000);
   }
@@ -43,7 +43,7 @@ function listen(contract: string, publish: (state: PerpetualFeed) => void) {
   function connect() {
     if (socket) return;
     window.clearTimeout(timer);
-    if (!navigator.onLine) return disconnect();
+    if (!navigator.onLine || document.hidden) return disconnect();
     feed = { ...connecting, events: feed.events };
     publish(feed);
     let ws: WebSocket;
@@ -94,11 +94,18 @@ function listen(contract: string, publish: (state: PerpetualFeed) => void) {
     };
   }
 
+  function visibility() {
+    if(document.hidden) disconnect();
+    else connect();
+  }
+
   // Let a Strict Mode probe or a rapid contract switch cancel before connecting.
   timer = window.setTimeout(connect, 0);
+  document.addEventListener("visibilitychange", visibility);
   window.addEventListener("offline", disconnect);
   window.addEventListener("online", connect);
   return () => {
+    document.removeEventListener("visibilitychange", visibility);
     window.removeEventListener("offline", disconnect);
     window.removeEventListener("online", connect);
     reset();

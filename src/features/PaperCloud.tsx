@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { CloudCheck, CloudOff, LoaderCircle } from "lucide-react";
-import { database } from "./WatchAccount";
+import { accountToken, database } from "./WatchAccount";
+import { leaderboardEnabled } from "./rankings";
 import { parseAccount, startingCash, type Account } from "./engine";
 import { paperStore } from "./paperSync";
 import s from "./paperCloud.module.css";
@@ -11,6 +12,20 @@ function connect(owner: string) {
   return paperStore(owner, {
     parse: parseAccount,
     storage: () => window.localStorage,
+    async membership(base, nickname, signal) {
+      if (!leaderboardEnabled) throw Error("Leaderboard unavailable");
+      const token = await accountToken(owner);
+      const db = await database();
+      const action =
+        nickname === null
+          ? db.rpc("leave_paper_leaderboard", { p_base: base })
+          : db.rpc("join_paper_leaderboard", { p_nickname: nickname, p_base: base });
+      const { data, error } = await action
+        .setHeader("Authorization", "Bearer " + token)
+        .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(12000)]));
+      if (error) throw error;
+      return data;
+    },
     async sync(base, account, signal) {
       const db = await database();
       if (signal.aborted) throw signal.reason;
@@ -107,12 +122,14 @@ type Wallet = ReturnType<typeof connect>;
 export function PaperCloud({ wallet, view }: { wallet: Wallet; view: ReturnType<Wallet["snapshot"]> }) {
   const { status, account, privateMode, conflict } = view;
   if (conflict && account) {
+    const ranked = !!(account.rankedRun || conflict.account.rankedRun);
     return (
       <section className={"panel " + s.conflict} role="alert">
         <h3>Two copies of your demo account</h3>
         <p>
-          Another device saved changes. Orders are paused until you choose which trades and journal notes
-          to keep. Download both copies before replacing one.
+          {ranked
+            ? "A leaderboard wallet changed on another device. Download your local copy before resuming with the cloud balance."
+            : "Another device saved changes. Orders are paused until you choose which trades and journal notes to keep. Download both copies before replacing one."}
         </p>
         <div className={s.options}>
           {(["local", "cloud"] as const).map((choice) => {
@@ -134,6 +151,7 @@ export function PaperCloud({ wallet, view }: { wallet: Wallet; view: ReturnType<
                   <button
                     type="button"
                     className="primary"
+                    disabled={ranked && choice === "local"}
                     onClick={() => {
                       if (
                         window.confirm(
@@ -153,6 +171,24 @@ export function PaperCloud({ wallet, view }: { wallet: Wallet; view: ReturnType<
           })}
         </div>
       </section>
+    );
+  }
+  if (view.membershipPending) {
+    const offline = status === "offline";
+    const Icon = offline ? CloudOff : LoaderCircle;
+    return (
+      <div role="status" className={s.sync}>
+        <Icon size={15} aria-hidden />
+        <span>
+          {offline ? "Couldn’t confirm your leaderboard membership." : "Checking your leaderboard membership…"}{" "}
+          Trading and journal edits are paused until your account syncs.
+        </span>
+        {offline && (
+          <button type="button" className="link" onClick={() => wallet.refresh(true)}>
+            Retry
+          </button>
+        )}
+      </div>
     );
   }
   if (status === "offline") {

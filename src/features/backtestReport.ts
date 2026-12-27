@@ -1,9 +1,10 @@
 import type { TestRequest } from "./testWindow";
 import type { Candle } from "@/lib/market";
-import type { BacktestResult } from "./backtestEngine";
+import type { BacktestResult, Stability } from "./backtestEngine";
 
 type Bucket = { trades: number; wins: number; net: number; fees: number };
 export type Report = BacktestResult & {
+  checks?: Stability;
   total: number;
   wins: number;
   profitFactor: number | null;
@@ -196,6 +197,7 @@ export function testSnapshot(request: TestRequest, report: Report) {
       reward,
       fee,
       slippageBps,
+      maxHoldBars: request.maxHoldBars ?? 0,
     },
     units:
       "USDT. Risk and stop in percent before costs. Reward as a multiple. Fee in percent per side. Slippage in basis points per market fill, included in returns. Monthly net by UTC exit candle.",
@@ -203,6 +205,7 @@ export function testSnapshot(request: TestRequest, report: Report) {
       side,
       candles: count,
       finalBalance: cash,
+      validation: report.checks ?? null,
       net: cash - balance,
       fees,
       slippageCost,

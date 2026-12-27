@@ -1,11 +1,19 @@
 # Coinframe production guide
 
+## Opt-in paper leaderboard
+
+Coinframe uses the shared Supabase leaderboard in production. For a new database, apply `supabase/trading-sync.sql`, then `supabase/signup-agreement.sql` and `supabase/leaderboard.sql`. See the [Supabase guide](supabase/README.md#paper-trading-leaderboard). Set `NEXT_PUBLIC_PAPER_LEADERBOARD=1` at build time after the database checks pass. With it unset, the dashboard hides the link and the landing page shows a preview with sample names.
+
+- Run `node --test supabase/check-leaderboard.mjs` for the isolated database tests. Use two disposable test identities for database integration checks. Verify consent, nickname conflicts, the 500 USDT starting balance, net P&L, tied ranks and private journal history. Roll back the test data.
+- Check the signed-out gate at `/leaderboard` in a draft. When testing the funds warning, check both cancellation and confirmation. Leaving clears the rank and open orders, restores the regular balance and keeps journal notes. Rejoining starts at 500 with zero P&L.
+- Scores come from a client-side simulator. Use them for practice only.
+
 ## Netlify production
 
 The public site is [Coinframe](https://coinframe.netlify.app/). The [Netlify project](https://app.netlify.com/projects/coinframe) uses manual deployments. Local edits do not publish automatically.
 
 - Use Node.js 24 and the Netlify CLI with this project's `netlify.toml`. Keep the production `SITE_URL` set to `https://coinframe.netlify.app` and supply the two public Supabase client variables described in `.env.example`. Set `COINFRAME_SUPPORT_EMAIL` to the public contact address for privacy requests before building. Exclude local env files. The Next.js adapter packages the server routes and the history archives.
-- Run the tests and lint first. Build in a clean copy with `npm ci` if a Windows dev server has locked `.next`. Include all sources, the release check, the 21 history archives, and the public Google verification file. Do not upload a bare build directory.
+- Run the tests and lint first. Build in a clean copy with `npm ci` if a Windows dev server has locked `.next`. Include all sources, the release check, the 21 market archives, the 98 Scalp Radar archives, and the public Google verification file. Do not upload a bare build directory.
 - With the CLI signed in to the project team, run `netlify deploy --site coinframe --context production` for a draft. Check that `/api/markets?kind=tickers` and `/api/markets?kind=candles&symbol=BTC&interval=60&limit=4` give different response shapes. The API must keep its `Netlify-Vary: query` header to isolate cache entries.
 - Publish an approved build with `netlify deploy --prod --site coinframe --context production`. Check the URLs below and the [usage dashboard](https://app.netlify.com/). Each production release uses plan credits. Keep the Google verification file in place between releases.
 - Use the exact production root with a trailing slash in Supabase Auth and keep the local address for development. Add the exact `/login` redirect for each app origin. See the account steps below. Submit [the sitemap](https://coinframe.netlify.app/sitemap.xml) through [Google Search Console](https://search.google.com/search-console).

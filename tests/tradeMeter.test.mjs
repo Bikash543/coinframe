@@ -57,9 +57,97 @@ test("missing, invalid and duplicate records cannot satisfy coverage", () => {
     assert.equal(run(r).score, null);
   }
   const older = new Map(refs);
-  older.set("BTC", { open: 100, time: now - 15000000 });
+  older.set("BTC", { symbol: "BTC", open: 100, time: now - 15000000 });
   assert.equal(run(rows, "High", true, older).side, "wait");
 });
+
+test("coverage reconciles unique fresh quotes, invalid opens and expired references", () => {
+  const rows = quotes(500);
+  rows[0].asOf = now - 90_001;
+  rows[1].price = "101";
+  rows[2].change = Infinity;
+  const map = new Map(refs);
+  map.delete(rows[3].symbol);
+  map.set(rows[4].symbol, map.get("BTC"));
+  map.set(rows[5].symbol, { ...map.get(rows[5].symbol), open: "100" });
+  map.set(rows[6].symbol, { ...map.get(rows[6].symbol), open: Infinity });
+  map.set(rows[7].symbol, { ...map.get(rows[7].symbol), time: now - 14_700_001 });
+  map.set(rows[8].symbol, { ...map.get(rows[8].symbol), time: now - 14_099_999 });
+  rows.push(rows[7], rows[8], rows[9]);
+  const x = run(rows, "High", true, map);
+  assert.deepEqual(x.coverage, { sampled: true, fresh: 497, outsideWindow: 2, missingOpen: 4 });
+  assert.equal(x.count, 491);
+  assert.equal(x.core.count, 11);
+  assert.equal(x.label, "Core incomplete");
+  assert.equal(x.side, "wait");
+  assert.equal(x.score, 100);
+});
+
+test("only the newest valid quote for a listed pair counts at the exact freshness boundaries", () => {
+  const rows = quotes(500).slice(0, 400);
+  rows[0].asOf = now - 90_000;
+  rows[1].asOf = now + 5_000;
+  const map = new Map(refs);
+  map.set("BTC", { ...map.get("BTC"), time: now - 14_700_000 });
+  map.set("ETH", { ...map.get("ETH"), time: now - 14_100_000 });
+  const markets = new Set(symbols);
+  const check = (input) => tradeMeter(input, map, now, tracked, true, "High", markets);
+  assert.equal(check(rows).side, "buy");
+  const other = { ...rows[0], symbol: "OTHER" };
+  map.set("OTHER", { ...map.get("BTC"), symbol: "OTHER" });
+  assert.equal(check([...rows.slice(0, 399), other]).score, null);
+  const newer = { ...rows[0], asOf: now, price: 99, change: -2 };
+  const x = check([...rows, newer, other]);
+  assert.deepEqual(check([other, newer, ...rows]), x);
+  assert.equal(x.count, 400);
+  assert.equal(x.falling, 1);
+  assert.equal(x.label, "Unconfirmed");
+  assert.equal(x.side, "wait");
+});
+
+test("missing and stale feeds cannot be mistaken for measured mixed breadth", () => {
+  const rows = quotes(500);
+  const expired = new Map([...refs].map(([key, row]) => [key, { ...row, time: now - 14_700_001 }]));
+  const tooRecent = new Map([...refs].map(([key, row]) => [key, { ...row, time: now - 14_099_999 }]));
+  for (const [value, label] of [
+    [run(rows, "High", false), "No live feed"],
+    [tradeMeter(rows, undefined, now, tracked, true, "High"), "Loading"],
+    [run(rows, "High", true, expired), "Stale 4h data"],
+    [run(rows, "High", true, tooRecent), "No 4h matches"],
+    [run(rows, "High", true, new Map()), "No 4h matches"],
+    [run(rows.map((row) => ({ ...row, asOf: now - 90_001 }))), "No fresh quotes"],
+    [run(rows.slice(0, 399)), "Partial data"],
+  ]) {
+    assert.equal(value.side, "wait");
+    assert.equal(value.label, label);
+    assert.equal(value.coverage.sampled, label !== "Loading" && label !== "No live feed");
+    assert.equal(value.score, null);
+  }
+  const split = quotes(200, 200);
+  split[400].price = 101;
+  split[400].change = -1;
+  const x = run(split);
+  assert.equal(x.label, "Mixed");
+  assert.equal(x.score, 0);
+  assert.equal(x.flat, 99);
+  assert.equal(x.count - x.rising - x.falling - x.flat, 1);
+});
+
+test("a missing order book or low depth blocks a bias without hiding measured breadth", () => {
+  const rows = quotes(300);
+  for (const [grade, label] of [
+    [null, "Awaiting depth"],
+    ["Low", "Low liquidity"],
+  ]) {
+    const x = run(rows, grade);
+    assert.equal(x.side, "wait");
+    assert.equal(x.label, label);
+    assert.equal(x.score, 20);
+  }
+  assert.equal(run(rows, "Moderate").label, "Bullish bias");
+  assert.equal(run(quotes(0), "High").label, "Bearish bias");
+});
+
 test("core move threshold, leadership and duplicate filtering work on both sides", () => {
   const moves = tracked.map((symbol, i) => ({ symbol, four: i < 12 ? -0.25 : 0, day: -0.5 }));
   assert.equal(coreMeter(moves).side, "sell");
@@ -110,7 +198,7 @@ test("the first live tick cannot change a completed trend or its RSI", () => {
       time: now / 1000 - (120 - index) * 300,
       open: close,
       high: close,
-      low: close,
+      low: close - 0.01,
       close,
       volume: 20,
       closed: true,
@@ -128,7 +216,7 @@ test("a close at the prior high is inside the range and a flat market has no dir
     time: now / 1000 - (33 - i) * 300,
     open: 100,
     high: 100,
-    low: 100,
+    low: 99,
     close: 100,
     volume: 20,
   }));
@@ -136,4 +224,6 @@ test("a close at the prior high is inside the range and a flat market has no dir
   assert.equal(trend.direction, "Sideways");
   assert.equal(trend.breakout, "Inside range");
   for (const side of ["Long", "Short"]) assert.equal(againstTrend(trend.direction, side), false);
+  const zeroRange = bars.map((bar) => ({ ...bar, low: bar.high }));
+  assert.equal(chartTrend(zeroRange, 5, now), null);
 });

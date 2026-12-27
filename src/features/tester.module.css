@@ -160,6 +160,31 @@
   gap: 5px;
   margin-top: -5px;
 }
+.field > input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+.limit,
+.runContext,
+.filterSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.limit,
+.filterSummary {
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: var(--soft);
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.limit {
+  margin-top: -6px;
+}
 .problem svg {
   flex-shrink: 0;
 }
@@ -330,18 +355,51 @@
   grid-column: 1/-1;
   font-size: 11px;
 }
+.launch {
+  display: grid;
+  gap: 8px;
+}
+.runContext {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.runContext b {
+  color: var(--ink);
+}
 .run {
   justify-content: center;
-  background: var(--action, #135fd0);
+  background: var(--blue);
   font-weight: 610;
-  color: white;
+  color: var(--surface);
   border-radius: 6px;
   height: 43px;
   font-size: 14px;
-  margin-top: 3px;
+}
+.run[aria-busy="true"] {
+  cursor: progress;
+  opacity: 1;
 }
 .run:hover:enabled {
   filter: brightness(0.92);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .spinner {
+    animation: spin 1s linear infinite;
+  }
+  .results {
+    animation: reveal 180ms ease-out;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes reveal {
+  from {
+    opacity: 0.7;
+    transform: translateY(3px);
+  }
 }
 .review {
   gap: 10px;
@@ -800,3 +858,11 @@
     gap: 1px;
   }
 }
+
+.validation,.insights{display:grid;gap:14px;min-width:0;}
+.insights{grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.insights section{border:1px solid var(--line);border-radius:8px;background:var(--field);padding:15px 17px}
+.insights h3{font-size:13px;font-weight:570;color:var(--body)}
+.insights strong{font-size:23px;font-weight:630;letter-spacing:-.03em;display:block;margin:5px 0}
+.insights p{color:var(--muted);font-size:12px;line-height:1.55}
+.validation table{font-variant-numeric:tabular-nums;white-space:nowrap;width:100%}

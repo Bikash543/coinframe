@@ -1,6 +1,7 @@
 {
   "markets": 21,
   "hold": 3,
+  "delay": 1,
   "cost": 10,
   "start": "2025-12-01",
   "split": "2026-09-01",
@@ -12,61 +13,131 @@
       "earlier": [
         {
           "rule": "Momentum",
-          "count": 146471,
-          "hits": 62553,
-          "netHits": 44764,
-          "meanBps": -10.38
+          "count": 146466,
+          "hits": 62711,
+          "netHits": 44507,
+          "meanBps": -10.79
         },
         {
           "rule": "Breakout",
           "count": 33336,
-          "hits": 14292,
-          "netHits": 10755,
-          "meanBps": -10.31
+          "hits": 14262,
+          "netHits": 10593,
+          "meanBps": -11.12
         },
         {
           "rule": "Within 1 ATR",
-          "count": 58007,
-          "hits": 24825,
-          "netHits": 17580,
-          "meanBps": -10.56
+          "count": 58005,
+          "hits": 24854,
+          "netHits": 17617,
+          "meanBps": -10.72
         },
         {
           "rule": "Failed break",
-          "count": 23958,
-          "hits": 11737,
-          "netHits": 8312,
-          "meanBps": -10.35
+          "count": 23952,
+          "hits": 11694,
+          "netHits": 8249,
+          "meanBps": -10.21
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 131888,
+          "hits": 56417,
+          "netHits": 39843,
+          "meanBps": -10.82
+        },
+        {
+          "rule": "Stretched move",
+          "count": 26067,
+          "hits": 11126,
+          "netHits": 8229,
+          "meanBps": -10.93
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 26067,
+          "hits": 13818,
+          "netHits": 10383,
+          "meanBps": -9.07
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 9950,
+          "hits": 4741,
+          "netHits": 3383,
+          "meanBps": -10.46
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 30399,
+          "hits": 13043,
+          "netHits": 9555,
+          "meanBps": -11
         }
       ],
       "later": [
         {
           "rule": "Momentum",
-          "count": 48707,
-          "hits": 20811,
-          "netHits": 15251,
-          "meanBps": -10.99
+          "count": 48704,
+          "hits": 21497,
+          "netHits": 15719,
+          "meanBps": -10.41
         },
         {
           "rule": "Breakout",
-          "count": 10931,
-          "hits": 4629,
-          "netHits": 3404,
-          "meanBps": -9.57
+          "count": 10930,
+          "hits": 4692,
+          "netHits": 3488,
+          "meanBps": -11.28
         },
         {
           "rule": "Within 1 ATR",
-          "count": 19809,
-          "hits": 8500,
-          "netHits": 6166,
-          "meanBps": -11.44
+          "count": 19808,
+          "hits": 8874,
+          "netHits": 6450,
+          "meanBps": -10.51
         },
         {
           "rule": "Failed break",
-          "count": 8465,
-          "hits": 4255,
-          "netHits": 3138,
-          "meanBps": -10.89
+          "count": 8464,
+          "hits": 4258,
+          "netHits": 3140,
+          "meanBps": -9.69
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 44362,
+          "hits": 19523,
+          "netHits": 14219,
+          "meanBps": -10.65
+        },
+        {
+          "rule": "Stretched move",
+          "count": 8018,
+          "hits": 3557,
+          "netHits": 2734,
+          "meanBps": -9.59
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 8018,
+          "hits": 4160,
+          "netHits": 3178,
+          "meanBps": -10.41
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 3000,
+          "hits": 1497,
+          "netHits": 1131,
+          "meanBps": -8.99
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 10647,
+          "hits": 4712,
+          "netHits": 3566,
+          "meanBps": -10.28
         }
       ]
     },
@@ -75,61 +146,131 @@
       "earlier": [
         {
           "rule": "Momentum",
-          "count": 49938,
-          "hits": 21893,
-          "netHits": 18384,
-          "meanBps": -10.96
+          "count": 49934,
+          "hits": 22522,
+          "netHits": 18644,
+          "meanBps": -10.77
         },
         {
           "rule": "Breakout",
           "count": 11866,
-          "hits": 5150,
-          "netHits": 4400,
-          "meanBps": -10.63
+          "hits": 5284,
+          "netHits": 4454,
+          "meanBps": -11.48
         },
         {
           "rule": "Within 1 ATR",
-          "count": 20529,
-          "hits": 9110,
-          "netHits": 7614,
-          "meanBps": -10.07
+          "count": 20528,
+          "hits": 9308,
+          "netHits": 7661,
+          "meanBps": -10.43
         },
         {
           "rule": "Failed break",
           "count": 9228,
-          "hits": 4661,
-          "netHits": 3845,
-          "meanBps": -9.48
+          "hits": 4468,
+          "netHits": 3772,
+          "meanBps": -11.1
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 45185,
+          "hits": 20436,
+          "netHits": 16915,
+          "meanBps": -10.48
+        },
+        {
+          "rule": "Stretched move",
+          "count": 8751,
+          "hits": 3888,
+          "netHits": 3259,
+          "meanBps": -12.36
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 8751,
+          "hits": 4620,
+          "netHits": 3924,
+          "meanBps": -7.64
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 3642,
+          "hits": 1765,
+          "netHits": 1525,
+          "meanBps": -10.76
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 18961,
+          "hits": 8522,
+          "netHits": 7049,
+          "meanBps": -11.9
         }
       ],
       "later": [
         {
           "rule": "Momentum",
-          "count": 16451,
-          "hits": 7503,
-          "netHits": 6312,
-          "meanBps": -8.6
+          "count": 16441,
+          "hits": 7526,
+          "netHits": 6261,
+          "meanBps": -9.64
         },
         {
           "rule": "Breakout",
-          "count": 3740,
-          "hits": 1679,
-          "netHits": 1436,
-          "meanBps": -7.78
+          "count": 3731,
+          "hits": 1714,
+          "netHits": 1450,
+          "meanBps": -8.95
         },
         {
           "rule": "Within 1 ATR",
           "count": 6830,
-          "hits": 3139,
-          "netHits": 2624,
-          "meanBps": -10.1
+          "hits": 3096,
+          "netHits": 2588,
+          "meanBps": -10.49
         },
         {
           "rule": "Failed break",
           "count": 3212,
-          "hits": 1577,
-          "netHits": 1324,
-          "meanBps": -12.03
+          "hits": 1634,
+          "netHits": 1404,
+          "meanBps": -9.36
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 14967,
+          "hits": 6829,
+          "netHits": 5689,
+          "meanBps": -9.78
+        },
+        {
+          "rule": "Stretched move",
+          "count": 2824,
+          "hits": 1336,
+          "netHits": 1118,
+          "meanBps": -8.56
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 2824,
+          "hits": 1415,
+          "netHits": 1236,
+          "meanBps": -11.44
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 1118,
+          "hits": 529,
+          "netHits": 453,
+          "meanBps": -15.82
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 6624,
+          "hits": 2988,
+          "netHits": 2483,
+          "meanBps": -10.66
         }
       ]
     },
@@ -138,61 +279,131 @@
       "earlier": [
         {
           "rule": "Momentum",
-          "count": 12343,
-          "hits": 5601,
-          "netHits": 5146,
-          "meanBps": -11.54
+          "count": 12342,
+          "hits": 5617,
+          "netHits": 5121,
+          "meanBps": -11.27
         },
         {
           "rule": "Breakout",
           "count": 3069,
-          "hits": 1414,
-          "netHits": 1314,
-          "meanBps": -6.19
+          "hits": 1403,
+          "netHits": 1287,
+          "meanBps": -4.28
         },
         {
           "rule": "Within 1 ATR",
           "count": 5162,
-          "hits": 2386,
-          "netHits": 2180,
-          "meanBps": -14.5
+          "hits": 2359,
+          "netHits": 2166,
+          "meanBps": -11.7
         },
         {
           "rule": "Failed break",
           "count": 2344,
-          "hits": 1208,
-          "netHits": 1122,
-          "meanBps": -6.22
+          "hits": 1203,
+          "netHits": 1101,
+          "meanBps": -7.72
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 11182,
+          "hits": 5110,
+          "netHits": 4653,
+          "meanBps": -10.97
+        },
+        {
+          "rule": "Stretched move",
+          "count": 2194,
+          "hits": 925,
+          "netHits": 842,
+          "meanBps": -13.67
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 2194,
+          "hits": 1243,
+          "netHits": 1161,
+          "meanBps": -6.33
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 784,
+          "hits": 438,
+          "netHits": 410,
+          "meanBps": 2.83
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 3714,
+          "hits": 1730,
+          "netHits": 1584,
+          "meanBps": -5.15
         }
       ],
       "later": [
         {
           "rule": "Momentum",
           "count": 4119,
-          "hits": 1827,
-          "netHits": 1695,
-          "meanBps": -14.57
+          "hits": 1847,
+          "netHits": 1678,
+          "meanBps": -18.25
         },
         {
           "rule": "Breakout",
           "count": 1085,
-          "hits": 432,
-          "netHits": 401,
-          "meanBps": -26.81
+          "hits": 438,
+          "netHits": 403,
+          "meanBps": -35.76
         },
         {
           "rule": "Within 1 ATR",
           "count": 1654,
-          "hits": 764,
-          "netHits": 704,
-          "meanBps": -6.1
+          "hits": 761,
+          "netHits": 696,
+          "meanBps": -9.86
         },
         {
           "rule": "Failed break",
-          "count": 774,
-          "hits": 386,
-          "netHits": 351,
-          "meanBps": -10.65
+          "count": 773,
+          "hits": 417,
+          "netHits": 392,
+          "meanBps": -2.14
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 3723,
+          "hits": 1722,
+          "netHits": 1560,
+          "meanBps": -13.77
+        },
+        {
+          "rule": "Stretched move",
+          "count": 758,
+          "hits": 278,
+          "netHits": 256,
+          "meanBps": -47.78
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 758,
+          "hits": 469,
+          "netHits": 439,
+          "meanBps": 27.78
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 253,
+          "hits": 147,
+          "netHits": 139,
+          "meanBps": 19.56
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 1288,
+          "hits": 611,
+          "netHits": 554,
+          "meanBps": -10.89
         }
       ]
     }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import Link from "./IntentLink";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight } from "lucide-react";
 import { clock, price } from "@/lib/format";
@@ -9,7 +9,7 @@ import type { Candle } from "@/lib/market";
 import Brand from "./Brand";
 import { Coin, Delta } from "./Prices";
 import ThemeSwitch from "./ThemeSwitch";
-import { AccountPanel, useWatchlist } from "./WatchAccount";
+import { AccountPanel, SignOut, unfinishedSignIn, useWatchlist } from "./WatchAccount";
 import s from "./authPage.module.css";
 
 function BitcoinChart({ candles }: { candles: Candle[] }) {
@@ -67,30 +67,62 @@ function BitcoinChart({ candles }: { candles: Candle[] }) {
   );
 }
 
-function MarketPreview() {
-  const [candles, setCandles] = useState<Candle[] | null>(null);
+const hourMs = 3_600_000;
+const previewMessages = {
+  loading: "Loading the last 24 hours of Bitcoin prices…",
+  offline: "You’re offline. Prices will refresh when you reconnect.",
+  failed: "Bitcoin prices are unavailable. Retrying in a minute.",
+};
+
+// Login and signup share one public snapshot, valid only until the next hourly close.
+type Snapshot = { hour: number; bars: Candle[] };
+let cachedPreview: Snapshot | undefined;
+
+function MarketPreview({ enabled }: { enabled: boolean }) {
+  const [preview, setPreview] = useState<Candle[] | keyof typeof previewMessages>("loading");
   useEffect(() => {
-    // Refresh this optional preview at the next UTC close, independently of authentication.
+    if (!enabled) return;
     const desktop = window.matchMedia("(min-width: 901px)");
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let latest = 0;
-    let busy = false;
+    let request: AbortController | undefined;
+    let timer: number | undefined;
+    let disposed = false;
+
+    function pause() {
+      window.clearTimeout(timer);
+      request?.abort();
+      request = undefined;
+    }
+
+    function show({ bars, hour }: Snapshot) {
+      setPreview(bars);
+      timer = window.setTimeout(load, (hour + 1) * hourMs + 5000 - Date.now());
+    }
+
     async function load() {
-      if (!desktop.matches || document.hidden || controller.signal.aborted || busy) return;
-      const close = Math.floor(Date.now() / 3600000) * 3600000;
-      if (latest === close) return;
-      busy = true;
-      clearTimeout(timer);
+      if (disposed) return;
+      if (!desktop.matches || document.hidden || navigator.onLine === false) {
+        pause();
+        if (navigator.onLine === false) setPreview("offline");
+        return;
+      }
+      if (request) return;
+      window.clearTimeout(timer);
+      if (cachedPreview?.hour === Math.floor(Date.now() / hourMs)) return show(cachedPreview);
+
+      const controller = new AbortController();
+      request = controller;
+      setPreview("loading");
       try {
         const res = await fetch("/api/markets?kind=candles&symbol=BTC&interval=60&limit=120", {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+          priority: "low",
           referrerPolicy: "no-referrer",
         });
         if (!res.ok) throw Error();
         const data: { symbol: string; interval: number; candles: Candle[] } = await res.json();
-        const bars = data.candles.filter((bar) => bar.closed).slice(-24);
-        const hour = Math.floor(Date.now() / 3600000);
+        if (controller.signal.aborted) return;
+        const bars = data.candles.filter((bar) => bar.closed === true).slice(-24);
+        const hour = Math.floor(Date.now() / hourMs);
         if (
           data.symbol !== "BTC" ||
           data.interval !== 60 ||
@@ -106,29 +138,31 @@ function MarketPreview() {
           )
         )
           throw Error();
-        latest = hour * 3600000;
-        if (!controller.signal.aborted) setCandles(bars);
+        cachedPreview = { hour, bars };
+        show(cachedPreview);
       } catch {
-        if (!controller.signal.aborted) setCandles([]);
+        if (controller.signal.aborted) return;
+        setPreview("failed");
+        timer = window.setTimeout(load, 60_000);
       } finally {
-        busy = false;
-        if (!controller.signal.aborted)
-          timer = setTimeout(
-            load,
-            latest >= close ? Math.max(5000, latest + 3605000 - Date.now()) : 60000,
-          );
+        if (request === controller) request = undefined;
       }
     }
+
     document.addEventListener("visibilitychange", load);
     desktop.addEventListener("change", load);
-    void load();
+    window.addEventListener("online", load);
+    window.addEventListener("offline", load);
+    queueMicrotask(load);
     return () => {
-      controller.abort();
-      clearTimeout(timer);
+      disposed = true;
+      pause();
       document.removeEventListener("visibilitychange", load);
       desktop.removeEventListener("change", load);
+      window.removeEventListener("online", load);
+      window.removeEventListener("offline", load);
     };
-  }, []);
+  }, [enabled]);
   return (
     <aside className={s.market} aria-label="Market snapshot">
       <div className={s.marketBody}>
@@ -137,11 +171,11 @@ function MarketPreview() {
           <h2>BTC / USDT</h2>
           <span>1h candles</span>
         </div>
-        {candles?.length ? (
-          <BitcoinChart candles={candles} />
+        {Array.isArray(preview) ? (
+          <BitcoinChart candles={preview} />
         ) : (
-          <p className={s.message}>
-            {candles ? "Bitcoin prices are unavailable right now." : "Loading Bitcoin prices…"}
+          <p className={s.message} role="status">
+            {previewMessages[preview]}
           </p>
         )}
         <Link className={s.browse} href="/overview?market=BTC">
@@ -157,9 +191,29 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
   const router = useRouter();
   const authenticated = account.ready && !!account.userId;
   const signup = mode === "signup";
+  const identity = account.userId ?? account.agreementFor;
+  const [review, setReview] = useState<{ id: string; failed: boolean }>();
+  const checked = !!identity && review?.id === identity;
+  const blocked = checked && review.failed;
   useEffect(() => {
-    if (authenticated) router.replace("/overview");
-  }, [authenticated, router]);
+    if (!account.ready || !identity || blocked) return;
+    // A cancelled Google login can leave another account signed in.
+    // Avoid silently opening that account or accepting terms on its behalf.
+    if (unfinishedSignIn()) {
+      const timer = window.setTimeout(() => {
+        window.history.replaceState(window.history.state, "", window.location.pathname);
+        setReview({ id: identity, failed: true });
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (authenticated) {
+      router.replace("/overview");
+      return;
+    }
+    if (checked) return;
+    const timer = window.setTimeout(() => setReview({ id: identity, failed: false }), 0);
+    return () => window.clearTimeout(timer);
+  }, [account.ready, authenticated, identity, checked, blocked, router]);
 
   return (
     <main className={s.page}>
@@ -171,19 +225,35 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
       <div className={s.body}>
         <section className={s.form} aria-labelledby="account-heading">
           <h1 id="account-heading">
-            {account.pendingAgreement
-              ? "Review the risks"
-              : signup
-                ? "Create your account"
-                : "Log in to Coinframe"}
+            {blocked
+              ? "Check your account"
+              : account.pendingAgreement
+                ? "Review the risks"
+                : signup
+                  ? "Create your account"
+                  : "Log in to Coinframe"}
           </h1>
           {!authenticated && !account.pendingAgreement && signup && (
             <p className={s.intro}>
               Sync your watchlist, test strategies and trade with virtual funds for free.
             </p>
           )}
-          {authenticated ? (
+          {blocked ? (
+            <>
+              <p role="alert">Google sign-in didn’t finish. Your existing session is still active.</p>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setReview({ id: identity, failed: false })}
+              >
+                Continue with current account
+              </button>
+              <SignOut owner={account.userId ?? undefined} />
+            </>
+          ) : authenticated ? (
             <p role="status">Opening your workspace…</p>
+          ) : account.pendingAgreement && !checked ? (
+            <p role="status">Checking your session…</p>
           ) : (
             <>
               <AccountPanel account={account} initialMode={mode} standalone />
@@ -198,7 +268,7 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
             </>
           )}
         </section>
-        <MarketPreview />
+        <MarketPreview enabled={account.ready && !authenticated} />
       </div>
       <footer className={s.footer}>
         <Link href="/privacy">Privacy policy</Link>

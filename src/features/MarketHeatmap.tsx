@@ -1,12 +1,22 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { LayoutGrid, List, Star } from "lucide-react";
-import Link from "next/link";
+import Link from "./IntentLink";
 import { coinNames } from "@/lib/sections";
 import { venue, type Ticker } from "@/lib/market";
 import { clock, price, short } from "@/lib/format";
 import { Coin, Delta } from "./Prices";
+import { MarketList } from "./HeatmapList";
 import {
   heatBand,
   heatmapRows,
@@ -88,7 +98,7 @@ const Cell = memo(function Cell({
   change: number;
   select: Select;
   active: boolean;
-  details: boolean;
+  details?: string;
   inspect: (symbol: string) => void;
 }) {
   const band = heatBand(change);
@@ -98,16 +108,25 @@ const Cell = memo(function Cell({
   const icon = size >= 20 && h >= 120 && w >= 95;
   return (
     <button
+      type="button"
+      value={symbol}
       className={s.tile}
       data-band={band}
       data-small={w < 10 || h < 10 ? "true" : undefined}
       tabIndex={active ? 0 : -1}
-      aria-label={symbol + " " + label + " over 24 hours, open chart"}
-      aria-describedby={details ? "heatmap-details" : undefined}
-      style={{ left: x, top: y, width: Math.max(w, 1), height: Math.max(h, 1) }}
+      aria-label={symbol + "/USDT, " + label + " over 24 hours, open chart"}
+      aria-describedby={details}
+      style={{
+        left: x,
+        top: y,
+        width: Math.max(w, 1),
+        height: Math.max(h, 1),
+        touchAction: "manipulation",
+      }}
       onClick={() => select(symbol)}
-      onFocus={() => inspect(symbol)}
-      onPointerEnter={() => inspect(symbol)}
+      onPointerEnter={(event) => {
+        if (event.isPrimary) inspect(symbol);
+      }}
     >
       {icon && <Coin symbol={symbol} size={Math.min(size, 32)} />}
       {size >= 10 && <strong style={{ fontSize: size }}>{symbol}</strong>}
@@ -127,46 +146,94 @@ type MapProps = { rows: Ticker[]; select: Select; sizing: Sizing };
 
 function Tiles({ rows, select, sizing, width, height }: MapProps & { width: number; height: number }) {
   const [tree] = useState(() => partition(rows, sizing, width, height));
-  const [highlight, inspect] = useState("");
+  const detailsId = useId();
+  const [active, setActive] = useState(rows[0].symbol);
+  const [showFocus, setShowFocus] = useState(false);
+  const [hovered, inspect] = useState("");
+  const highlight = hovered || (showFocus ? active : "");
   const tiles = useMemo(
     () => marketTiles(tree, rows, sizing, width, height),
     [tree, rows, sizing, width, height],
   );
-  const indexed = new Map(rows.map((row) => [row.symbol, row]));
+  const indexed = useMemo(() => new Map(rows.map((row) => [row.symbol, row])), [rows]);
   const info = indexed.get(highlight);
   const rect = info && tiles.find((t) => t.symbol === highlight);
-  const active = info?.symbol ?? tiles[0]?.symbol;
+
+  // Escape also dismisses a pointer preview when keyboard focus is outside the map.
+  const visible = !!info;
+  useEffect(() => {
+    if (!visible) return;
+    function dismiss(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        inspect("");
+        setShowFocus(false);
+      }
+    }
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [visible]);
+
   function move(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
     if (!(event.target instanceof HTMLButtonElement)) return;
-    const buttons = event.currentTarget.querySelectorAll("button");
-    const i = Array.prototype.indexOf.call(buttons, event.target);
+    const symbol = event.target.value;
+    const i = tiles.findIndex((tile) => tile.symbol === symbol);
     if (i < 0) return;
     let target: Tile | undefined;
     if (event.key.startsWith("Arrow")) target = neighbor(tiles, tiles[i], event.key);
     else if (event.key === "Home") target = tiles[0];
     else if (event.key === "End") target = tiles.at(-1);
-    else if (event.key === "Escape") inspect("");
-    else return;
+    else if (/^[a-z0-9]$/i.test(event.key)) {
+      // Cycle through matching initials, including tiles too small for a visible label.
+      const initial = event.key.toUpperCase();
+      for (let step = 1; step <= tiles.length; step++) {
+        const candidate = tiles[(i + step) % tiles.length];
+        if (candidate.symbol.startsWith(initial)) {
+          target = candidate;
+          break;
+        }
+      }
+    } else return;
     event.preventDefault();
-    if (target) buttons[tiles.indexOf(target)].focus({ preventScroll: true });
+    if (target) {
+      inspect("");
+      setShowFocus(true);
+      event.currentTarget.querySelectorAll("button")[tiles.indexOf(target)].focus();
+    }
   }
   return (
     <div
       className={s.tiles}
       role="group"
-      aria-label="Market tiles. Use arrow keys to move, Enter to open a chart, Escape to dismiss details."
+      aria-label="Market tiles"
+      aria-describedby={detailsId + "-keys"}
       onKeyDown={move}
       onPointerLeave={() => inspect("")}
+      onPointerCancel={() => inspect("")}
+      onFocus={(event) => {
+        if (event.target instanceof HTMLButtonElement) {
+          setActive(event.target.value);
+          inspect("");
+          setShowFocus(true);
+        }
+      }}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) inspect("");
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setShowFocus(false);
+          inspect("");
+        }
       }}
     >
+      <span hidden id={detailsId + "-keys"}>
+        Use arrow keys to move or type an initial to cycle through symbols. Home and End jump to the
+        first and last tiles. Enter opens the chart. Escape hides details.
+      </span>
       {tiles.map(({ symbol, x, y, w, h }) => (
         <Cell
           key={symbol}
           symbol={symbol}
           active={active === symbol}
-          details={highlight === symbol}
+          details={highlight === symbol ? detailsId : undefined}
           inspect={inspect}
           x={Math.round(x)}
           y={Math.round(y)}
@@ -180,23 +247,23 @@ function Tiles({ rows, select, sizing, width, height }: MapProps & { width: numb
       {rect && info && (
         <div
           role="tooltip"
-          id="heatmap-details"
+          id={detailsId}
           className={s.tip}
           style={{
             [rect.x + rect.w / 2 > width / 2 ? "left" : "right"]: 10,
             [rect.y + rect.h / 2 > height / 2 ? "top" : "bottom"]: 10,
           }}
         >
-          <div>
+          <div aria-hidden>
             <Coin symbol={info.symbol} size={21} />
             <b>{info.symbol}/USDT</b>
             <Delta value={info.change} />
           </div>
           <p>
-            {coinNames[info.symbol]} · {venue(info.symbol)}
+            {coinNames[info.symbol] ?? info.symbol} · {info.source ?? venue(info.symbol)}
           </p>
           <p>
-            Price <b>{price(info.price)}</b>
+            Price <b>{price(info.price)} USDT</b>
           </p>
           <p>
             24h volume <b>{short(info.volume)} USDT</b>
@@ -212,6 +279,7 @@ function Tiles({ rows, select, sizing, width, height }: MapProps & { width: numb
 
 function Treemap(props: MapProps) {
   const frame = useRef<HTMLDivElement>(null);
+  const focused = useRef("");
   const [{ width, height }, resize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -233,33 +301,26 @@ function Treemap(props: MapProps) {
     [props.rows],
   );
   const layout = [members, props.sizing, width >= height].join("/");
-  return (
-    <div ref={frame} className={s.frame}>
-      {width > 0 && height > 0 && <Tiles key={layout} {...props} width={width} height={height} />}
-    </div>
-  );
-}
 
-function MarketList({ rows, select }: { rows: Ticker[]; select: Select }) {
+  // Repartitioning remounts the buttons. Keep keyboard focus in the map only if it was there.
+  useLayoutEffect(() => {
+    if (!focused.current || document.activeElement !== document.body) return;
+    const buttons = Array.from(frame.current!.querySelectorAll("button"));
+    const target = buttons.find((button) => button.value === focused.current) ?? buttons[0];
+    target?.focus({ preventScroll: true });
+  }, [layout]);
   return (
-    <div className={s.list}>
-      <div>
-        <span>Market</span>
-        <span>Price</span>
-        <span>24h move</span>
-        <span>24h vol.</span>
-      </div>
-      {rows.map((row) => (
-        <button key={row.symbol} onClick={() => select(row.symbol)}>
-          <b>
-            <Coin symbol={row.symbol} size={20} />
-            {row.symbol}
-          </b>
-          <span>{price(row.price)}</span>
-          <Delta value={row.change} />
-          <span>{short(row.volume)}</span>
-        </button>
-      ))}
+    <div
+      ref={frame}
+      className={s.frame}
+      onFocus={(event) => {
+        if (event.target instanceof HTMLButtonElement) focused.current = event.target.value;
+      }}
+      onBlur={() => {
+        focused.current = "";
+      }}
+    >
+      {width > 0 && height > 0 && <Tiles key={layout} {...props} width={width} height={height} />}
     </div>
   );
 }
@@ -281,46 +342,84 @@ export default memo(function MarketHeatmap({
   const [sizing, setSizing] = useState<Sizing>("Volume");
   const [list, setList] = useState(false);
   const [move, setMove] = useState("All moves");
-  const options = ["All moves", "Gainers", "Losers", "±5% or more"] as const;
+  const moveFilter = useRef<HTMLSelectElement>(null);
+  const equalSize = useRef<HTMLButtonElement>(null);
+  const listButton = useRef<HTMLButtonElement>(null);
+  const options = ["All moves", "Gainers", "Losers", "Flat", "±5% or more"] as const;
+  // Rank once, before applying the move filter. A zero-volume quote can still match.
   const selection = useMemo(
-    () => heatmapRows(tickers, now, scope, stars, list ? "Equal" : sizing),
-    [tickers, now, scope, stars, list, sizing],
+    () => heatmapRows(tickers, now, scope, stars, "Equal"),
+    [tickers, now, scope, stars],
   );
+  const matches = useMemo(() => {
+    switch (move) {
+      case "Gainers":
+        return selection.filter((row) => row.change > 0);
+      case "Losers":
+        return selection.filter((row) => row.change < 0);
+      case "Flat":
+        return selection.filter((row) => row.change === 0);
+      case "±5% or more":
+        return selection.filter((row) => Math.abs(row.change) >= 5);
+      default:
+        return selection;
+    }
+  }, [move, selection]);
   const rows = useMemo(
-    () =>
-      move === "All moves"
-        ? selection
-        : selection.filter((row) =>
-            move === "Gainers"
-              ? row.change > 0
-              : move === "Losers"
-                ? row.change < 0
-                : Math.abs(row.change) >= 5,
-          ),
-    [move, selection],
+    () => (!list && sizing === "Volume" ? matches.filter((row) => row.volume > 0) : matches),
+    [matches, list, sizing],
   );
-  const noMoves = !rows.length && selection.length > 0;
-  const missing =
-    scope === "Watchlist" ? stars.length - heatmapRows(tickers, now, scope, stars, "Equal").length : 0;
-  const noStars = scope === "Watchlist" && !stars.length;
-  const zeroOnly =
-    !selection.length &&
-    !list &&
-    sizing === "Volume" &&
-    heatmapRows(tickers, now, scope, stars, "Equal").length > 0;
+  const saved = scope === "Watchlist" ? new Set(stars).size : 0;
+  const total = scope === "Watchlist" ? saved : selection.length;
+  const missing = total - selection.length;
+  const zeroVolume = matches.length - rows.length;
+  const filtered = move !== "All moves";
+  const actions = (
+    <>
+      {zeroVolume > 0 && (
+        <button
+          className="link"
+          onClick={() => {
+            setSizing("Equal");
+            equalSize.current?.focus();
+          }}
+        >
+          Include zero volume
+        </button>
+      )}
+      {filtered && selection.length > 0 && (
+        <button
+          className="link"
+          onClick={() => {
+            setMove("All moves");
+            moveFilter.current?.focus();
+          }}
+        >
+          Show all moves
+        </button>
+      )}
+    </>
+  );
   return (
     <section className={"panel " + s.panel} aria-label="24-hour spot heatmap">
-      <div className={s.controls}>
+      <div className={s.controls} data-list={list}>
         <div className="tabs" role="group" aria-label="Markets by 24-hour volume">
           {(["Top 30", "Top 100", "All", "Watchlist"] as const).map((option) => (
-            <button key={option} aria-pressed={scope === option} onClick={() => setScope(option)}>
-              {option === "Watchlist" && <Star size={13} />} {option}
+            <button
+              key={option}
+              title={option.startsWith("Top") ? option + " by 24h volume" : undefined}
+              aria-pressed={scope === option}
+              onClick={() => setScope(option)}
+            >
+              {option === "Watchlist" && <Star size={13} aria-hidden />} {option}
             </button>
           ))}
         </div>
         <label className={s.filter}>
           <select
+            ref={moveFilter}
             aria-label="Filter by 24-hour move"
+            data-active={filtered}
             value={move}
             onChange={(event) => setMove(event.target.value)}
           >
@@ -329,38 +428,65 @@ export default memo(function MarketHeatmap({
             ))}
           </select>
         </label>
-        <div className={s.switches} data-list={list}>
+        <div className={s.switches}>
           {!list && (
             <div className={"seg " + s.segment} role="group" aria-label="Tile area">
               {(["Volume", "Equal"] as const).map((option) => (
-                <button key={option} aria-pressed={sizing === option} onClick={() => setSizing(option)}>
+                <button
+                  key={option}
+                  ref={option === "Equal" ? equalSize : undefined}
+                  aria-pressed={sizing === option}
+                  onClick={() => setSizing(option)}
+                >
                   {option === "Volume" ? "24h volume" : "Equal size"}
                 </button>
               ))}
             </div>
           )}
           <div className={"seg " + s.segment} role="group" aria-label="View">
-            <button aria-label="Map view" aria-pressed={!list} onClick={() => setList(false)}>
+            <button
+              title="Map view"
+              aria-label="Map view"
+              aria-pressed={!list}
+              onClick={() => setList(false)}
+            >
               <LayoutGrid size={15} />
             </button>
-            <button aria-label="List view" aria-pressed={list} onClick={() => setList(true)}>
+            <button
+              title="List view"
+              ref={listButton}
+              aria-label="List view"
+              aria-pressed={list}
+              onClick={() => setList(true)}
+            >
               <List size={16} />
             </button>
           </div>
         </div>
       </div>
-      {missing > 0 && (
-        <p className={s.absent}>
-          {missing} of {stars.length} saved markets without recent prices.
-        </p>
-      )}
       {rows.length ? (
         <>
+          {(filtered || missing > 0 || zeroVolume > 0) && (
+            <div className={s.coverage}>
+              <span role="status">
+                {rows.length} of {total} {total === 1 ? "market" : "markets"} shown
+                {missing > 0 && <> · {missing} without recent prices</>}
+                {zeroVolume > 0 && <> · {zeroVolume} with zero volume</>}
+              </span>
+              {actions}
+            </div>
+          )}
           <Summary rows={rows} select={select} />
           {list ? (
             <MarketList rows={rows} select={select} />
           ) : (
             <>
+              {rows.length > 60 && (
+                <button type="button" className={s.smallMap} onClick={() => {
+                  setList(true);
+                  listButton.current?.focus();
+                }}>Use list view to read small tiles</button>
+              )}
               <Treemap rows={rows} sizing={sizing} select={select} />
               <div className={s.legend}>
                 <span>24h change</span>
@@ -377,15 +503,8 @@ export default memo(function MarketHeatmap({
           )}
         </>
       ) : (
-        <div role="status" className={"empty " + s.empty}>
-          {noMoves ? (
-            <>
-              <span>No markets match this move.</span>
-              <button className="link" onClick={() => setMove("All moves")}>
-                Show all moves
-              </button>
-            </>
-          ) : noStars ? (
+        <div role="status" className={"empty " + s.empty + (status==="connecting"?" fetch-progress":"")}>
+          {scope === "Watchlist" && !saved ? (
             <span>
               Star a coin in the{" "}
               <Link href="/overview" className="link">
@@ -393,20 +512,25 @@ export default memo(function MarketHeatmap({
               </Link>{" "}
               to see it here.
             </span>
-          ) : zeroOnly ? (
-            "No trading volume in this selection."
+          ) : zeroVolume > 0 ? (
+            <span>All matching markets have zero 24h volume.</span>
+          ) : selection.length ? (
+            <span>No markets in this selection match the 24h move.</span>
           ) : status === "offline" ? (
-            "No recent prices. Reconnect the market feed to update the map."
-          ) : !now || !tickers.length ? (
+            "No recent prices. Reconnect the market feed to update this view."
+          ) : !now || !tickers.length || status === "connecting" ? (
             "Waiting for spot prices…"
+          ) : scope === "Watchlist" ? (
+            "No recent prices for your saved markets."
           ) : (
-            "No recent quotes for this selection."
+            "No recent prices for this selection."
           )}
-          {zeroOnly && (
-            <button className="link" onClick={() => setSizing("Equal")}>
-              Include zero volume
-            </button>
+          {missing > 0 && selection.length > 0 && (
+            <span>
+              {missing} of {saved} saved markets without recent prices.
+            </span>
           )}
+          {actions}
         </div>
       )}
     </section>

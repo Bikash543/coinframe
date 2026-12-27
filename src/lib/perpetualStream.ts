@@ -18,6 +18,24 @@ export const tickerChannel = "futures.tickers";
 export const liquidationChannel = "futures.public_liquidates";
 export const staleAfter = 20_000;
 
+// Arrival order does not establish freshness across REST and the socket.
+// A recent print from the previous settlement cannot price a new cycle.
+export function perpetualQuote(
+  feed: PerpetualFeed,
+  funding: { asOf: number; next: number; intervalHours: number } | null,
+  now: number,
+) {
+  const tick=feed.ticker;
+  if (feed.status!=="live" || !tick || !Number.isFinite(now) || now<=0 ||
+      tick.time>now+5000 || now-tick.time>=staleAfter) return null;
+  if(funding){
+    if(funding.next<=now){
+      if(tick.time < funding.next)return null;
+    } else if(tick.time<Math.max(funding.asOf,funding.next - funding.intervalHours * 3600000) || tick.time>=funding.next)return null;
+  }
+  return tick;
+}
+
 function row(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }

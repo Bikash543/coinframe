@@ -7,31 +7,26 @@ import {
   ChevronDown,
   CircleHelp,
   RefreshCw,
-  Star,
   CircleCheck,
   CircleMinus,
   Minus,
 } from "lucide-react";
-import Link from "next/link";
 import { analyze, timeframeSummary } from "./signals";
 import replay from "./signalReplay.json";
-import { Coin, Delta, Spark } from "./Prices";
+import { outcomeKey, readOutcomes, summarizeOutcomes, trackOutcomes } from "./signalOutcomes";
+import { Delta, Spark } from "./Prices";
 import SignalScan from "./SignalScan";
 import s from "./signal.module.css";
-import { venue, type Ticker, type Candle } from "@/lib/market";
-import { coinNames } from "@/lib/sections";
+import { venue, type Ticker } from "@/lib/market";
+import { MarketHeader } from "./MarketHeader";
+import { chartCache } from "@/lib/chartCache";
+import type { CurrentPrice } from "@/lib/currentPrice";
 import { price, short, clock } from "@/lib/format";
-import type { dominance, openInterest } from "@/lib/signalSources";
+import { periods, signalBoundary, signalFeed, type Period, type SignalProgress } from "./signalFeed";
 
-const periods = [5, 15, 60] as const;
-type Period = (typeof periods)[number];
-type Context = {
-  symbol: string;
-  oi: Awaited<ReturnType<typeof openInterest>>;
-  dominance: Awaited<ReturnType<typeof dominance>>;
-};
+const loadSignal = signalFeed(chartCache.get);
 type Snapshot = { btc: number; usdt: number; asOf: number };
-type AnalysisData = { context: Context | null; bars: Candle[][]; now: number; samples: Snapshot[] };
+type AnalysisData = SignalProgress & { samples: Snapshot[] };
 const historyKey = "coinframe.dominance.v1";
 
 function saveSnapshot(latest: Snapshot | null): Snapshot[] {
@@ -65,71 +60,96 @@ function dominanceDelta(samples: Snapshot[], minutes: Period) {
     .sort((a, b) => Math.abs(a.asOf - target) - Math.abs(b.asOf - target))[0];
   return prior ? { btc: end.btc - prior.btc, usdt: end.usdt - prior.usdt } : null;
 }
-async function get<T>(url: string, signal: AbortSignal): Promise<T | null> {
-  try {
-    const res = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      cache: "no-store",
-    });
-    return res.ok ? await res.json() : null;
-  } catch {
-    return null;
-  }
-}
-
 function useSignal(symbol: string) {
   const [state, setState] = useState<AnalysisData>();
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(true);
   useEffect(() => {
-    const controller = new AbortController(),
-      { signal } = controller;
+    let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let disposed = false;
+    let force = refresh > 0;
     async function load() {
-      if (document.hidden) {
-        timer = setTimeout(load, 10000);
-        return;
-      }
+      if (disposed || document.hidden || navigator.onLine === false || active) return;
+      clearTimeout(timer);
+      const request = new AbortController();
+      active = request;
       setBusy(true);
       const started = Date.now();
-      const [context, ...history] = await Promise.all([
-        get<Context>("/api/signals?symbol=" + symbol, signal),
-        ...periods.map((n) =>
-          get<{ symbol: string; interval: number; candles: Candle[] }>(
-            "/api/markets?kind=candles&limit=120&symbol=" + symbol + "&interval=" + n,
-            signal,
-          ),
-        ),
-      ]);
-      if (signal.aborted) return;
+      const reload = force;
+      force = false;
+      let samples: Snapshot[] | undefined;
+      let coreReady = false;
+      await loadSignal(
+        symbol,
+        venue(symbol),
+        request.signal,
+        (part) => {
+          const ready = part.waiting.length === 0 && !part.loadingOI;
+          if (!part.loadingDominance) samples ??= saveSnapshot(part.context.dominance);
+          const next = { ...part, samples: samples ?? [] };
+          // Retain a complete earlier reading during same-window refreshes.
+          // Never carry confirmation across a UTC boundary or a coin change.
+          setState((previous) => {
+            if (
+              previous?.context.symbol !== symbol ||
+              signalBoundary(previous.now) !== signalBoundary(next.now)
+            )
+              return next;
+            if (!ready && previous.waiting.length === 0 && !previous.loadingOI) return previous;
+            if (
+              next.loadingDominance &&
+              previous.context.dominance &&
+              next.now - previous.context.dominance.asOf < 900000
+            )
+              return {
+                ...next,
+                context: { ...next.context, dominance: previous.context.dominance },
+                samples: previous.samples,
+              };
+            return next;
+          });
+          if (ready && !coreReady) {
+            coreReady = true;
+            setBusy(false);
+          }
+        },
+        reload,
+      );
+      if (disposed || active !== request) return;
+      active = undefined;
       const now = Date.now();
-      if (Math.floor(now / 300000) !== Math.floor(started / 300000)) {
-        timer = setTimeout(load, 3000);
+      if (signalBoundary(now) !== signalBoundary(started)) {
+        timer = setTimeout(load, 200);
         return;
       }
-      const matched = context?.symbol === symbol ? context : null;
-      const samples = saveSnapshot(matched?.dominance ?? null);
-      const bars = history.map((entry, index) =>
-        entry?.symbol === symbol && entry.interval === periods[index] && Array.isArray(entry.candles)
-          ? entry.candles
-          : [],
-      );
-      setState({ context: matched, bars, now, samples });
       setBusy(false);
-      timer = setTimeout(load, Math.min(30000, 300000 - (now % 300000) + 4000));
+      timer = setTimeout(load, Math.min(30000, 300000 - (now % 300000) + 800));
+    }
+    function pause() {
+      clearTimeout(timer);
+      active?.abort();
+      active = undefined;
     }
     function resume() {
-      if (!document.hidden) {
-        clearTimeout(timer);
-        setRefresh((n) => n + 1);
-      }
+      if (document.hidden || navigator.onLine === false) {
+        pause();
+        setBusy(false);
+        if (navigator.onLine === false) setState(undefined);
+      } else void load();
     }
     document.addEventListener("visibilitychange", resume);
-    timer = setTimeout(load, 0);
+    window.addEventListener("online", resume);
+    window.addEventListener("offline", resume);
+    queueMicrotask(() => {
+      if (!disposed) resume();
+    });
     return () => {
-      controller.abort();
-      clearTimeout(timer);
+      disposed = true;
+      pause();
       document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("offline", resume);
     };
   }, [symbol, refresh]);
   return { state, busy, refresh: () => setRefresh((n) => n + 1) };
@@ -143,10 +163,11 @@ function periodName(minutes: Period) {
 }
 
 function readPeriod(state: AnalysisData | undefined, period: Period, index: number) {
-  if (!state) return null;
+  if (!state || state.waiting.includes(period)) return null;
   const end = Math.floor(state.now / (period * 60000)) * period * 60000;
   const oi = state.context?.oi;
-  const change = oi?.closedAt[period] === end ? oi.change[period] : null;
+  const raw = oi?.closedAt?.[period] === end ? oi.change?.[period] : null;
+  const change = typeof raw === "number" && Number.isFinite(raw) ? raw : null;
   const bars = state.bars[index];
   const result = analyze(bars, period, change, state.now);
   const closes = result.closedAt
@@ -187,6 +208,19 @@ const Conditions = memo(function Conditions({
   const current = rows[periods.indexOf(minutes)];
   const closed = current?.closedAt;
   const verdict = timeframeSummary(rows, periods.indexOf(minutes));
+  const pending = !!state?.waiting.length || !!state?.loadingOI || (!state && busy);
+  const pattern =
+    pending || !closed || current?.alertConflict
+      ? null
+      : verdict.side !== "wait"
+        ? "Timeframe alignment"
+        : current?.extended
+          ? "Pullback risk"
+          : current?.deepSweep
+            ? "Deep sweep"
+            : current?.rangeEvent
+              ? "Failed break"
+              : null;
   const last = current?.closes.at(-1);
   const low = current?.rangeLow,
     high = current?.rangeHigh;
@@ -212,14 +246,25 @@ const Conditions = memo(function Conditions({
     : level
       ? (trend === "Up" ? "Above " : "Below ") + price(level)
       : "Prior 20 candles";
-  const missing = state ? "Unavailable" : "Loading…";
+  const missing = !state && busy ? "Loading…" : "Unavailable";
   return (
     <>
-      <div className={s.verdict} data-side={verdict.side} aria-label="Multi-timeframe analysis">
+      <div
+        className={s.verdict + (busy ? " fetch-progress" : "")}
+        aria-busy={busy}
+        data-side={current?.extended && !current.alertConflict ? "risk" : verdict.side}
+        aria-label="Multi-timeframe analysis"
+      >
         <div>
-          <span className={s.reviewTitle}>{label} momentum</span>
-          <strong>{verdict.title}</strong>
-          <span className={s.explain}>{verdict.detail}</span>
+          <span className={s.reviewTitle}>{label} momentum · 3 timeframes</span>
+          <strong>{pending ? "Checking timeframes" : verdict.title}</strong>
+          <span className={s.explain}>
+            {pending
+              ? state?.loadingOI && !state.waiting.length
+                ? "Checking open interest at the candle close."
+                : "Loading closed candles for 5m, 15m and 1h."
+              : verdict.detail}
+          </span>
         </div>
         <div className={s.range}>
           <span className={s.reviewTitle}>Prior 20 candles</span>
@@ -242,7 +287,7 @@ const Conditions = memo(function Conditions({
               </span>
             </>
           ) : (
-            <strong>Range unavailable</strong>
+            <strong>{pending ? "Checking range…" : "Range unavailable"}</strong>
           )}
         </div>
         <div>
@@ -253,11 +298,24 @@ const Conditions = memo(function Conditions({
           </span>
         </div>
       </div>
+      {current?.rangeEvent && !current.alertConflict && (
+        <div className={s.sweep}>
+          <b>{current.deepSweep ? "Deep sweep" : "Failed break"}</b>
+          <span>
+            {current.rangeEvent === "Low reclaimed"
+              ? "Price dipped below the previous low and closed back above it."
+              : "Price went above the previous high and closed back below it."}{" "}
+            Spot observation only.
+          </span>
+        </div>
+      )}
       <div className={s.body}>
         <section className={s.periods} aria-label="Timeframe analysis">
           <div className={s.heading}>
             <h2>Timeframes</h2>
-            <span className={s.summary}>{state ? verdict.covered + " of 3 with OI" : "Checking…"}</span>
+            <span className={s.summary}>
+              {pending ? "Checking…" : verdict.covered + " of 3 with OI"}
+            </span>
           </div>
           <div className={s.rows} role="group" aria-label="Analysis timeframe">
             {periods.map((p, i) => {
@@ -287,21 +345,31 @@ const Conditions = memo(function Conditions({
                   </span>
                   <span
                     className={s.badge}
-                    data-side={side}
+                    data-side={row?.extended && !row.alertConflict ? "risk" : side}
                     title={
                       row?.change === null && row.closedAt
-                        ? "Missing open interest at the close"
+                        ? state?.loadingOI
+                          ? "Checking open interest"
+                          : "Missing open interest at the close"
                         : row?.reason
                     }
                   >
                     <Icon size={14} aria-hidden />
                     {!row
-                      ? "Loading"
+                      ? busy
+                        ? "Loading"
+                        : "No data"
                       : !row.closedAt
                         ? "No data"
-                        : row.change == null
-                          ? "OI missing"
-                          : row.state}
+                        : row.alertConflict
+                          ? "Conflict"
+                          : row.extended
+                            ? "Stretched"
+                            : row.change == null
+                              ? state?.loadingOI
+                                ? "Checking OI"
+                                : "OI missing"
+                              : row.state}
                   </span>
                 </button>
               );
@@ -370,24 +438,34 @@ const Conditions = memo(function Conditions({
               </dl>
               <p className={s.reason}>
                 <span>{current.strong ? current.rangeStatus : current.state}</span>
-                {current.change === null
-                  ? "Open interest is missing for this close."
-                  : current.state === "Wait"
-                    ? "Unmet checks include " +
-                      checks
-                        .slice(0, 4)
-                        .filter((c) => !c.passed)
-                        .map((c) => c.name.toLowerCase())
-                        .join(", ") +
-                      "."
-                    : current.reason}
+                {current.alertConflict
+                  ? current.reason
+                  : current.extended
+                    ? "The volume and distance warning overrides the momentum checks."
+                    : current.rangeConflict
+                      ? current.reason
+                      : current.change === null
+                        ? state?.loadingOI
+                          ? "Checking open interest for this close."
+                          : "Open interest is missing for this close."
+                        : current.state === "Wait"
+                          ? "Unmet checks include " +
+                            checks
+                              .slice(0, 4)
+                              .filter((c) => !c.passed)
+                              .map((c) => c.name.toLowerCase())
+                              .join(", ") +
+                            "."
+                          : current.reason}
               </p>
             </>
           ) : (
             <div className={s.fallback}>
-              {state
-                ? (current?.reason ?? "Price data unavailable.")
-                : "Checking completed candles and open interest…"}
+              {current
+                ? current.reason
+                : pending
+                  ? "Checking completed candles and open interest…"
+                  : "Data unavailable. Check your connection."}
             </div>
           )}
         </section>
@@ -400,13 +478,13 @@ const Conditions = memo(function Conditions({
               href={oi.sourceUrl}
               target="_blank"
               rel="noreferrer"
-              title={"Gate · " + oi.contract + " · " + clock(oi.asOf) + " UTC"}
+              title={oi.source + " · " + oi.contract + " · " + clock(oi.asOf) + " UTC"}
             >
-              {oi.valueUsd ? "$" + short(oi.valueUsd) : short(oi.value) + " contracts"}
+              {oi.source} {oi.valueUsd ? "$" + short(oi.valueUsd) : short(oi.value) + " " + oi.unit}
               <ArrowUpRight size={12} />
             </a>
           ) : (
-            <b>{missing}</b>
+            <b>{state?.loadingOI ? "Loading…" : missing}</b>
           )}
         </div>
         {(["btc", "usdt"] as const).map((asset) => (
@@ -422,7 +500,7 @@ const Conditions = memo(function Conditions({
                 {share[asset].toFixed(2)}%<ArrowUpRight size={12} />
               </a>
             ) : (
-              <b>{missing}</b>
+              <b>{state?.loadingDominance ? "Loading…" : missing}</b>
             )}
             {delta && <small>{signed(delta[asset])}</small>}
           </div>
@@ -443,7 +521,8 @@ const Conditions = memo(function Conditions({
               <b>Four core checks.</b> Long requires a rising close above EMA 9, EMA 9 above EMA 21 and
               RSI of at least 55. Short requires a falling close below EMA 9, EMA 9 below EMA 21 and RSI
               of 45 or less. Both require at least 1.2× the previous 20 candles’ average volume and
-              rising Gate open interest at the exact close. Missing data cannot trigger a signal.
+              rising open interest at the exact close. We use one exchange across all three timeframes. A
+              missing reading cannot confirm momentum.
             </p>
             <p>
               <b>Two breakout checks.</b> The close must also beat the previous 20 highs or lows in the
@@ -453,14 +532,22 @@ const Conditions = memo(function Conditions({
               This spot pattern can appear without open interest.
             </p>
             <p>
-              <b>Alignment.</b> At least two timeframes including the selected one must agree on
-              momentum. An opposing price trend blocks alignment. ATR here is the mean true range of the
-              prior 14 candles. EMA distance shows how far the close is from the 9-period average in
-              those units.
+              <b>Pullback risk.</b> When momentum closes at least 2 ATR from EMA 9 with at least twice
+              normal volume, we flag the risk of a move back toward the average. A deep sweep is a failed
+              break beyond the range by more than 0.25 ATR on at least 2× volume. Neither pattern
+              confirms a reversal.
             </p>
             <p>
-              CoinLore dominance provides context only. Changes in percentage points appear once enough
-              samples accumulate.
+              <b>Alignment.</b> All three timeframes need open interest data. At least two, including the
+              selected one, must show rising open interest and agree on momentum. Stretched moves,
+              opposing price trends and contrary failed breaks block alignment. ATR here is the mean true
+              range of the prior 14 candles. EMA distance shows how far the close is from the 9-period
+              average in those units.
+            </p>
+            <p>
+              We compare open contract counts or base units at fixed UTC closes. The Derivatives page can
+              show changes in dollar value over a rolling window. CoinLore dominance provides context
+              only. Changes in percentage points appear once enough samples accumulate.
             </p>
             <p>
               <b>
@@ -476,6 +563,13 @@ const Conditions = memo(function Conditions({
           </div>
         </details>
       </div>
+      <Evidence
+        minutes={minutes}
+        pattern={pattern}
+        symbol={symbol}
+        state={pending ? undefined : state}
+        side={pending ? "wait" : verdict.side}
+      />
     </>
   );
 });
@@ -487,25 +581,124 @@ const asDate = (raw: string) =>
     timeZone: "UTC",
   });
 const rate = (hits: number, count: number) => (count ? ((100 * hits) / count).toFixed(2) + "%" : "—");
-function Evidence({ minutes }: { minutes: Period }) {
+type EvidenceProps = {
+  minutes: Period;
+  pattern: string | null;
+  symbol: string;
+  state?: AnalysisData;
+  side: "up" | "down" | "wait";
+};
+
+function Evidence({ minutes, pattern, symbol, state, side }: EvidenceProps) {
+  const [record, setRecord] = useState<string | null>();
+  useEffect(() => {
+    function update() {
+      try {
+        const prior = localStorage.getItem(outcomeKey);
+        if (!state || document.hidden) {
+          setRecord(prior);
+          return;
+        }
+        const now = Date.now();
+        if (Math.floor(now / 300000) !== Math.floor(state.now / 300000)) return;
+        const previous = readOutcomes(prior);
+        // Revisit pending observations for this coin on all three timeframes.
+        // Only the timeframe the user actually saw can add an observation.
+        const next = periods.reduce((samples, n, index) => {
+          const span = n * 60000;
+          return trackOutcomes(samples, {
+            symbol,
+            minutes: n,
+            closedAt: Math.floor(state.now / span) * span,
+            side: n === minutes ? side : "wait",
+            bars: state.bars[index],
+            now,
+          });
+        }, previous);
+        const raw = next === previous ? prior : JSON.stringify(next);
+        if (raw !== null && raw !== prior) {
+          localStorage.setItem(outcomeKey, raw);
+          window.dispatchEvent(new Event("coinframe:outcomes"));
+        }
+        setRecord(raw);
+      } catch {
+        setRecord(undefined);
+      }
+    }
+    const timer = window.setTimeout(update, 0);
+    function sync(e: StorageEvent) {
+      if (e.key === outcomeKey || e.key === null) setRecord(e.newValue);
+    }
+    window.addEventListener("storage", sync);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("storage", sync);
+    };
+  }, [state, symbol, minutes, side]);
+
+  const observed = summarizeOutcomes(readOutcomes(record ?? null), minutes);
   const [period, choose] = useState<"earlier" | "later">("later");
   const group = replay.rows.find((r) => r.minutes === minutes);
   if (!group) return null;
   const rows = group[period];
   const endEarlier = new Date(Date.parse(replay.split) - 86400000).toISOString().slice(0, 10);
-  const negative = rows.every((r) => r.meanBps !== null && r.meanBps < 0);
+  const focus = rows.find((row) => row.rule === pattern);
+  if (!focus) return null;
+  const windowLabel =
+    period === "earlier"
+      ? asDate(replay.start) + " – " + asDate(endEarlier)
+      : asDate(replay.split) + " – " + asDate(replay.end);
+  const header = periodName(minutes) + " spot replay";
   return (
     <details className={s.replay}>
       <summary>
-        <span>Historical check · {periodName(minutes)}</span>
-        <span>
-          {negative
-            ? "All four spot rules averaged a loss after costs."
-            : "Compare outcomes after costs."}
+        <span className={s.scope}>
+          <b>
+            {header} · {focus.rule}
+          </b>
+          <small>
+            {windowLabel} · {replay.markets} markets · {focus.count.toLocaleString("en-US")} cases
+          </small>
         </span>
-        <ChevronDown size={15} />
+        <span className={s.stat}>
+          <small>Direction right</small>
+          <b>{rate(focus.hits, focus.count)}</b>
+        </span>
+        <span className={s.stat}>
+          <small>Profitable after fees</small>
+          <b>{rate(focus.netHits, focus.count)}</b>
+        </span>
+        <span className={s.stat}>
+          <small>Avg. after costs</small>
+          <b className={focus.meanBps < 0 ? "negative" : focus.meanBps > 0 ? "positive" : ""}>
+            {focus.meanBps == null ? "—" : (focus.meanBps / 100).toFixed(3) + "%"}
+          </b>
+        </span>
+        <span className={s.compare}>
+          Compare rules <ChevronDown size={15} />
+        </span>
       </summary>
       <div>
+        <section className={s.observed} aria-label="Observed signals">
+          <b>Signals seen on this browser · {periodName(minutes)}</b>
+          {record === undefined ? (
+            <p>Browser storage unavailable.</p>
+          ) : (
+            <p>
+              {observed.count} completed · {observed.pending} pending · {observed.expired} expired
+              {observed.count > 0 &&
+                " · " +
+                  rate(observed.hits, observed.count) +
+                  " direction right · " +
+                  rate(observed.netHits, observed.count) +
+                  " profitable after a 0.10% cost"}
+            </p>
+          )}
+          <p>
+            This tracks aligned signals you view across coins, including open interest. It skips the
+            candle in progress, then measures three full candles. Revisit this market to score pending signals before they expire after 120 candles. Up to 300 observations stay in this browser.
+          </p>
+        </section>
         <div className={s.windows} role="group" aria-label="Replay period">
           <button aria-pressed={period === "earlier"} onClick={() => choose("earlier")}>
             {asDate(replay.start)} – {asDate(endEarlier)}
@@ -526,7 +719,7 @@ function Evidence({ minutes }: { minutes: Period }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.rule}>
+              <tr key={r.rule} data-focus={r.rule === focus.rule}>
                 <th scope="row">{r.rule}</th>
                 <td>{r.count.toLocaleString("en-US")}</td>
                 <td>{rate(r.hits, r.count)}</td>
@@ -539,14 +732,20 @@ function Evidence({ minutes }: { minutes: Period }) {
           </tbody>
         </table>
         <p>
-          Across {replay.markets} archived spot markets, entries use the next open and exits use the
-          close {replay.hold} candles later. Profitable trades and average net returns include a{" "}
-          {(replay.cost / 100).toFixed(2)}% round-trip cost. Direction counts price moves before costs.
+          Across {replay.markets} archived spot markets, we skip the open candle, enter at the following
+          open and exit at the close {replay.hold} candles later. Profitable trades and average net
+          returns include a {(replay.cost / 100).toFixed(2)}% round-trip cost. Direction counts price
+          moves before costs.
         </p>
         <p>
-          Each rule skips overlapping trades on the same coin. Within 1 ATR filters momentum by EMA
-          distance. Failed breaks use the return inside the range. Historical open interest, funding and
-          slippage are unavailable. These figures cover spot patterns only.
+          Guarded momentum excludes stretched moves and opposing failed breaks. Compare “Stretched move”
+          and “Pullback risk” for continuation and reversal on the same bars. Within 1 ATR limits
+          distance from EMA 9. Deep sweeps are a subset of failed breaks. Each rule skips overlaps on the
+          same coin.
+        </p>
+        <p>
+          Both periods were reviewed during development. These
+          spot patterns exclude open interest, borrowing, funding and slippage. Results can change.
         </p>
       </div>
     </details>
@@ -554,6 +753,8 @@ function Evidence({ minutes }: { minutes: Period }) {
 }
 
 export default function Signal({
+  priceFeed,
+  now,
   onTest,
   minutes,
   onInterval,
@@ -566,6 +767,8 @@ export default function Signal({
   starred,
   onChoose,
 }: IntervalProps & {
+  priceFeed: CurrentPrice;
+  now: number;
   onTest: () => void;
   watchlist: string[];
   symbol: string;
@@ -579,89 +782,13 @@ export default function Signal({
   return (
     <>
       <div className={"panel " + s.inspector}>
-        <MarketHeader {...{ symbol, quote, openSearch, toggle, starred, onTest }} page="signal" />
+        <MarketHeader
+          {...{ priceFeed, now, symbol, quote, openSearch, toggle, starred, onTest }}
+          page="signal"
+        />
         <Conditions key={symbol} {...{ symbol, view, minutes, onInterval }} />
-        <Evidence minutes={minutes} />
       </div>
       <SignalScan {...{ symbol, onChoose, minutes, onInterval, watchlist }} />
     </>
-  );
-}
-
-export function MarketHeader({
-  onTest,
-  symbol,
-  quote,
-  openSearch,
-  toggle,
-  starred,
-  page,
-}: {
-  symbol: string;
-  quote?: Ticker;
-  openSearch: () => void;
-  toggle: (s: string) => void;
-  starred: boolean;
-  onTest?: () => void;
-  page: "derivatives" | "order-flow" | "signal";
-}) {
-  return (
-    <section className={page === "signal" ? "signal-asset" : "panel signal-asset"}>
-      <div className="signal-name">
-        <button
-          className="pair-picker"
-          aria-label={page === "signal" ? "Choose signal coin" : "Choose market"}
-          onClick={openSearch}
-        >
-          <Coin symbol={symbol} size={34} />
-          <span>
-            <strong>{symbol}/USDT</strong>
-            <small>
-              {coinNames[symbol]} · {venue(symbol)} spot
-            </small>
-          </span>
-          <ChevronDown size={17} />
-        </button>
-        <button
-          className={"fav icon-button" + (starred ? " starred" : "")}
-          aria-label={"Watch " + symbol}
-          aria-pressed={starred}
-          onClick={() => toggle(symbol)}
-        >
-          <Star size={17} />
-        </button>
-      </div>
-      <div className="signal-stats">
-        <div>
-          <small>Spot price</small>
-          <b>{quote ? price(quote.price) : "—"}</b>
-        </div>
-        <div>
-          <small>24h change</small>
-          {quote ? <Delta value={quote.change} /> : "—"}
-        </div>
-        <div>
-          <small>24h high</small>
-          <b>{quote ? price(quote.high) : "—"}</b>
-        </div>
-        <div>
-          <small>24h low</small>
-          <b>{quote ? price(quote.low) : "—"}</b>
-        </div>
-        <div>
-          <small>Volume · USDT</small>
-          <b>{quote ? short(quote.volume) : "—"}</b>
-        </div>
-      </div>
-      <Link
-        className="control"
-        onNavigate={onTest}
-        href={
-          page === "signal" ? "/strategy-tester" : page === "order-flow" ? "/derivatives" : "/order-flow"
-        }
-      >
-        {page === "signal" ? "Test strategy" : page === "order-flow" ? "Derivatives" : "Order flow"}
-      </Link>
-    </section>
   );
 }

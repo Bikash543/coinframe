@@ -13,7 +13,7 @@ const policy = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "worker-src 'self'",
-  "connect-src 'self' https://data-api.binance.vision wss://data-stream.binance.vision wss://api.gateio.ws wss://fx-ws.gateio.ws " +
+  "connect-src 'self' https://data-api.binance.vision wss://data-stream.binance.vision wss://stream.binance.com:443 wss://stream.binance.com:9443 wss://stream.bybit.com wss://api.gateio.ws wss://fx-ws.gateio.ws " +
     auth,
 ].join("; ");
 
@@ -48,7 +48,7 @@ const nextConfig: NextConfig = {
     ];
   },
   outputFileTracingRoot: process.cwd(),
-  outputFileTracingIncludes: { "/\\[section\\]": ["./history/*USDT-5m.csv.gz"] },
+  outputFileTracingIncludes: { "/api/scalp": ["./history/scalp/*.json.gz"], "/\\[section\\]": ["./history/*USDT-5m.csv.gz"] },
   async redirects() {
     return [{ source: "/screener", destination: "/signal", permanent: true }];
   },

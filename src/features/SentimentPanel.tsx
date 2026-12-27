@@ -3,6 +3,7 @@
 import { useEffect, useState, memo } from "react";
 import { TrendingUp, TrendingDown, Minus, Clock3 } from "lucide-react";
 import type { Ticker } from "@/lib/market";
+import { createBreadthFeed } from "./breadthFeed";
 import { breadth, type Bias, type Reference } from "./sentiment";
 
 export function Direction({ value }: { value: Bias | "Loading…" }) {
@@ -26,36 +27,11 @@ export function SplitBar({ buy, sell, total }: { buy: number; sell: number; tota
   );
 }
 
+const subscribe = createBreadthFeed();
+
 export function useReferences() {
   const [state, setState] = useState<Map<string, Reference>>();
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      if (document.hidden) {
-        timer = setTimeout(refresh, 15000);
-        return;
-      }
-      let delay = 120000;
-      try {
-        const response = await fetch("/api/markets/breadth", {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(21000)]),
-        });
-        if (!response.ok) throw Error();
-        const { references }: { references: Reference[] } = await response.json();
-        if (!controller.signal.aborted) setState(new Map(references.map((row) => [row.symbol, row])));
-      } catch {
-        if (!controller.signal.aborted) setState((last) => last ?? new Map());
-        delay = 30000;
-      }
-      if (!controller.signal.aborted) timer = setTimeout(refresh, delay);
-    }
-    timer = setTimeout(refresh, 50);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, []);
+  useEffect(() => subscribe(setState), []);
   return state;
 }
 

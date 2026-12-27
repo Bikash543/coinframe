@@ -1,4 +1,4 @@
-import type { DepthBook } from "@/lib/depth";
+import type { DepthBook, DepthStatus } from "@/lib/depth";
 
 // The feed supplies valid, nonempty snapshots in best-price-first order.
 function summarize(rows: DepthBook["bids"], levels: number) {
@@ -76,23 +76,37 @@ export function liquiditySnapshot(book: DepthBook) {
   };
 }
 
+function hasQuotes(book: DepthBook) {
+  const bid = book.bids[0]?.[0];
+  const ask = book.asks[0]?.[0];
+  return Number.isFinite(bid) && bid > 0 && Number.isFinite(ask) && ask > bid;
+}
+
 // Both directions specify a gross USDT amount. Buy from asks, sell into bids.
 // Stop at the selected depth rather than extrapolating prices outside the book.
 export function estimateFill(book: DepthBook, side: "buy" | "sell", notional: number, levels: number) {
   if (!Number.isFinite(notional) || notional <= 0 || ![5, 10, 20].includes(levels)) return null;
+  if (!hasQuotes(book) || (side !== "buy" && side !== "sell")) return null;
   const rows = side === "buy" ? book.asks : book.bids;
   const best = rows[0][0];
+  let previous: number | undefined;
   let spent = 0;
   let quantity = 0;
   for (const [price, available] of rows.slice(0, levels)) {
+    if (!(price > 0 && available > 0)) return null;
+    if (previous !== undefined && (side === "buy" ? price <= previous : price >= previous)) return null;
+    previous = price;
     const next = spent + price * available;
+    if (!Number.isFinite(next)) return null;
     // An exact fill can differ by a few floating-point units after summation.
     if (next >= notional || notional - next <= Number.EPSILON * notional * levels) {
       quantity += Math.min(available, (notional - spent) / price);
       if (!Number.isFinite(quantity) || quantity <= 0) return null;
       const average = spent === 0 ? best : notional / quantity;
       const cost = side === "buy" ? average - best : best - average;
-      return { average, slippageBps: (Math.max(0, cost) / best) * 10000, quantity };
+      const slippageBps = (Math.max(0, cost) / best) * 10000;
+      if (!(average > 0 && Number.isFinite(slippageBps))) return null;
+      return { average, slippageBps, quantity };
     }
     quantity += available;
     spent = next;
@@ -100,14 +114,31 @@ export function estimateFill(book: DepthBook, side: "buy" | "sell", notional: nu
   return null;
 }
 
-// Count each core pair once, irrespective of its price or share of the order book.
-// The median grade describes the typical pair, while depth sums are USDT-weighted.
+// Keep a missing live quote distinct from insufficient depth on just one side.
+// Both estimates use the same snapshot, including levels outside the depth band.
+export function liveSlippage(book: DepthBook | null, status: DepthStatus, notional: number) {
+  if (!book || status !== "live" || !hasQuotes(book) || !Number.isFinite(notional) || notional <= 0)
+    return null;
+  return {
+    buy: estimateFill(book, "buy", notional, 20)?.slippageBps ?? null,
+    sell: estimateFill(book, "sell", notional, 20)?.slippageBps ?? null,
+  };
+}
+
+export const LIQUIDITY_WINDOW_MS = 5000;
+export function requiredLiquidityPairs(total: number) {
+  return Math.ceil(total * 0.75);
+}
+
+// Count each core pair once for the grade. Depth sums are USDT-weighted.
 export function overallLiquidity(
   books: Map<string, DepthBook>,
   universe: readonly string[],
   now: number,
 ) {
-  const pairs: Array<ReturnType<typeof liquiditySnapshot>> = [];
+  const spreads: number[] = [];
+  const missing: string[] = [];
+  let oldestAgeMs = 0;
   const grades = { High: 0, Moderate: 0, Low: 0 };
   let bidValue = 0,
     askValue = 0,
@@ -116,19 +147,37 @@ export function overallLiquidity(
   const symbols = new Set(universe);
   for (const symbol of symbols) {
     const book = books.get(symbol);
-    if (!book || book.symbol !== symbol || book.time > now || now - book.time >= 5000) continue;
+    if (
+      !book ||
+      book.symbol !== symbol ||
+      !Number.isSafeInteger(book.time) ||
+      book.time <= 0 ||
+      !(now >= book.time && now - book.time < LIQUIDITY_WINDOW_MS) ||
+      !hasQuotes(book)
+    ) {
+      missing.push(symbol);
+      continue;
+    }
     const reading = liquiditySnapshot(book);
-    pairs.push(reading);
+    if (
+      !Number.isFinite(reading.spreadBps) ||
+      !Number.isFinite(bidValue + askValue + reading.bidValue + reading.askValue)
+    ) {
+      missing.push(symbol);
+      continue;
+    }
+    oldestAgeMs = Math.max(oldestAgeMs, now - book.time);
+    spreads.push(reading.spreadBps);
     grades[reading.grade]++;
     bidValue += reading.bidValue;
     askValue += reading.askValue;
     bidLimited ||= reading.bidLimited;
     askLimited ||= reading.askLimited;
   }
-  const count = pairs.length;
+  const count = spreads.length;
   // Do not publish a market reading from an unrepresentative handful of pairs.
-  if (!count || count < Math.ceil(symbols.size * 0.75)) return { count, stats: null };
-  const spreads = pairs.map((p) => p.spreadBps).sort((a, b) => a - b);
+  if (!count || count < requiredLiquidityPairs(symbols.size)) return { count, stats: null };
+  spreads.sort((a, b) => a - b);
   const spreadBps = (spreads[Math.floor((count - 1) / 2)] + spreads[Math.floor(count / 2)]) / 2;
   const total = bidValue + askValue;
   const grade = grades.High > count / 2 ? "High" : grades.Low > count / 2 ? "Low" : "Moderate";
@@ -137,6 +186,8 @@ export function overallLiquidity(
     stats: {
       grade,
       grades,
+      oldestAgeMs,
+      missing,
       spreadBps,
       bidValue,
       askValue,

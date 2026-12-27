@@ -1,28 +1,38 @@
 /* The dashboard and its dialogs share a single dark palette. */
 html[data-theme="dark"] {
   color-scheme: dark;
-  --ink: #eef4fd;
-  --body: #cad6e7;
-  --muted: #a0b0c6;
-  --blue: #82baff;
+  --ink: #f7f5ef;
+  --body: #dad8d2;
+  --muted: #aaa9a6;
+  --blue: #ffcc73;
   --green: #42d7aa;
   --red: #ff8493;
   --amber: #f4c16c;
-  --line: #27374d;
-  --surface: #101c2e;
-  --soft: #1d2a3c;
-  --field: #0e1725;
-  --outline: #394c64;
-  --hover: #1b2a3f;
-  --accent-soft: #193457;
+  --line: #29292c;
+  --surface: #121214;
+  --soft: #1c1c1f;
+  --field: #0b0b0d;
+  --outline: #44454a;
+  --hover: #292a2c;
+  --accent-soft: #3d3220;
   --gain-soft: #113a36;
   --loss-soft: #432631;
   --amber-soft: #3d3221;
 
-  background: #080f1d;
+  background: #050505;
   color: var(--ink);
-  scrollbar-color: #485d77 transparent;
+  scrollbar-color: #55565a transparent;
 
+  .primary {
+    background: #ffc458;
+    border-color: #ffc458;
+    color: #19160f;
+    font-weight: 630;
+  }
+  .primary:hover {
+    background: #ffd687;
+    border-color: #ffd687;
+  }
   .rail,
   .topbar,
   .panel,
@@ -107,7 +117,7 @@ html[data-theme="dark"] {
   .control:hover,
   .filter-grid select:hover,
   .feed-filter select:hover {
-    border-color: #647c99;
+    border-color: #8f8b7f;
   }
   .input-search:focus-within {
     border-color: var(--blue);
@@ -117,7 +127,7 @@ html[data-theme="dark"] {
   }
   .link:hover,
   .panel-more:hover {
-    color: #b5d8ff;
+    color: #ffdf99;
   }
   .connection.live,
   .spark.positive {
@@ -146,20 +156,20 @@ html[data-theme="dark"] {
     border-color: #66502c;
   }
   .asset-card:hover {
-    background: #172436;
-    border-color: #40648c;
+    background: #262628;
+    border-color: #8a7047;
   }
   img.coin {
     box-shadow: 0 0 0 1px #ffffff21;
   }
   .seg [aria-pressed="true"] {
     color: var(--ink);
-    background: #263951;
+    background: #343436;
     border-color: var(--outline);
   }
   .story-meta,
   .table-scroll th {
-    color: #b2c5dc;
+    color: #c9c8c3;
   }
   .table-scroll th,
   .table-scroll th:first-child {
@@ -182,7 +192,7 @@ html[data-theme="dark"] {
     box-shadow: 0 24px 90px #0006;
   }
   .popup::backdrop {
-    background: #02071599;
+    background: #09090999;
   }
   @media (max-width: 730px) {
     .command {

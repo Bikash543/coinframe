@@ -8,6 +8,10 @@ export type Check = {
 
 export type Analysis = {
   strong: boolean;
+  extended: boolean;
+  rangeConflict: boolean;
+  alertConflict: boolean;
+  deepSweep: boolean;
   rangeEvent: "Low reclaimed" | "High rejected" | null;
   atr: number | null;
   distance: number | null;
@@ -24,6 +28,8 @@ export type Analysis = {
   rsi: number | null;
   volumeRatio: number | null;
   priceChange: number | null;
+  close: number | null;
+  minutes: number | null;
   closedAt: number | null;
   reason: string;
 };
@@ -32,6 +38,10 @@ function unavailable(reason: string): Analysis & { state: "Unavailable" } {
   return {
     state: "Unavailable",
     strong: false,
+    extended: false,
+    rangeConflict: false,
+    alertConflict: false,
+    deepSweep: false,
     priceTrend: null,
     rangeEvent: null,
     atr: null,
@@ -47,6 +57,8 @@ function unavailable(reason: string): Analysis & { state: "Unavailable" } {
     rsi: null,
     volumeRatio: null,
     priceChange: null,
+    close: null,
+    minutes: null,
     closedAt: null,
     reason,
   };
@@ -104,13 +116,42 @@ export function analyze(
   return confirmInterest(spotConditions(candles, minutes, now), oiChange);
 }
 
-type SpotCondition = Omit<Analysis, "state"> & { state: "Rising" | "Falling" | "Wait" | "Unavailable" };
+export type SpotCondition = Omit<Analysis, "state"> & {
+  state: "Rising" | "Falling" | "Wait" | "Unavailable";
+};
+
+function usableVolatility(atr: number | null, distance: number | null) {
+  return (
+    atr !== null &&
+    Number.isFinite(atr) &&
+    atr > 0 &&
+    distance !== null &&
+    Number.isFinite(distance) &&
+    distance >= 0
+  );
+}
+
+const missingVolatility = "A positive prior ATR and a finite distance from EMA 9 are required.";
+const conflictingAlerts = "The failed break and the pullback warning point in opposite directions.";
+
+// Raw spot momentum remains available for comparison with the guarded rule.
+function momentumWarning(row: Pick<Analysis, "alertConflict" | "extended" | "rangeConflict">) {
+  if (row.alertConflict) return conflictingAlerts;
+  if (row.extended)
+    return "The close is at least 2 ATR from EMA 9 on at least 2× volume. Momentum is stretched.";
+  if (row.rangeConflict)
+    return "The candle closed back inside the range against the momentum signal.";
+  return null;
+}
 
 export function confirmInterest(spot: SpotCondition, oiChange: number | null): Analysis {
   if (spot.state === "Unavailable") return unavailable(spot.reason);
+  if (!usableVolatility(spot.atr, spot.distance)) return unavailable(missingVolatility);
   const oi = oiChange !== null && Number.isFinite(oiChange) ? oiChange > 0 : null;
   const checks = [...spot.checks];
   checks.splice(3, 0, { name: "Open interest", passed: oi, target: "Above 0%" });
+  const warning = momentumWarning(spot);
+  if (warning) return { ...spot, checks, strong: false, state: "Wait", reason: warning };
   if (spot.state === "Wait" || !oi) {
     const reason =
       spot.state === "Wait"
@@ -136,6 +177,8 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
   }
   const step = minutes * 60;
   const boundary = Math.floor(now / (step * 1000)) * step;
+  if (!Array.isArray(candles) || !Number.isSafeInteger(boundary * 1000) || boundary <= 0)
+    return unavailable("Candle history or closing time is invalid.");
   // Ignore the current, still-forming candle, including any provisional values.
   // The scanner requests 120 bars including the developing one. Keep the
   // same completed window if the next provisional bar hasn't arrived yet.
@@ -144,12 +187,12 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
   if (rows.length < 21) return unavailable("At least 21 closed candles are needed.");
   const last = rows[rows.length - 1];
   if (last?.closed === false) return unavailable("The exchange has not finalized this candle yet.");
-  if (last?.time !== boundary - step)
-    return unavailable("The latest closed candle is missing or stale.");
+  if (last?.time !== boundary - step) return unavailable("The latest closed candle is missing or stale.");
   for (const [index, bar] of rows.entries()) {
     if (
       !bar ||
-      bar.closed === false ||
+      (bar.closed !== undefined && bar.closed !== true) ||
+      bar.time < 0 ||
       bar.time !== boundary - (rows.length - index) * step ||
       ![bar.open, bar.close, bar.low, bar.high, bar.volume].every(Number.isFinite) ||
       bar.low <= 0 ||
@@ -182,8 +225,8 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
       const prev = rows[rows.length - 16 + i].close;
       return sum + (Math.max(bar.high, prev) - Math.min(bar.low, prev));
     }, 0) / 14;
-  const units = atr > 0 ? Math.abs(last.close - emaFast) / atr : NaN;
-  const distance = Number.isFinite(units) ? units : null;
+  const distance = Math.abs(last.close - emaFast) / atr;
+  if (!usableVolatility(atr, distance)) return unavailable(missingVolatility);
   const rangeEvent = rejectedLevel(last, rangeLow, rangeHigh, volumeRatio);
   const move = movement(rows);
   const side = Math.sign(emaFast - emaSlow);
@@ -221,7 +264,24 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
     },
   ];
   const ready = trend && momentum && volume;
+  const extended = ready && distance >= 2 && volumeRatio >= 2;
+  const rangeConflict = ready && rangeEvent === (side > 0 ? "High rejected" : "Low reclaimed");
+  // The pullback warning points against the impulse. A sweep in the
+  // impulse direction therefore contradicts that warning, at any depth.
+  const alertConflict = extended && rangeEvent !== null && !rangeConflict;
+  const sweep =
+    rangeEvent === "Low reclaimed"
+      ? rangeLow - last.low
+      : rangeEvent === "High rejected"
+        ? last.high - rangeHigh
+        : 0;
+  // Use the range and volatility from BEFORE the sweep, as in the offline replay.
+  const deepSweep = sweep > 0.25 * atr && volumeRatio >= 2;
   return {
+    extended,
+    rangeConflict,
+    alertConflict,
+    deepSweep,
     emaFast,
     emaSlow,
     priceTrend,
@@ -232,6 +292,8 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
     rsi,
     volumeRatio,
     priceChange,
+    close: last.close,
+    minutes,
     closedAt: boundary * 1000,
     rangeHigh,
     rangeLow,
@@ -240,13 +302,14 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
     checks,
     state: !ready ? "Wait" : side > 0 ? "Rising" : "Falling",
     strong: ready && trending === true && breakout,
-    reason: !trend
-      ? "Price and the moving averages do not agree."
-      : !momentum
-        ? "RSI does not confirm the trend."
-        : !volume
-          ? "Volume is below 1.2× the previous 20-bar average."
-          : "The spot price, momentum and volume agree.",
+    reason: momentumWarning({ alertConflict, extended, rangeConflict }) ??
+      (!trend
+        ? "Price and the moving averages do not agree."
+        : !momentum
+          ? "RSI does not confirm the trend."
+          : !volume
+            ? "Volume is below 1.2× the previous 20-bar average."
+            : "The spot price, momentum and volume agree."),
   };
 }
 
@@ -254,10 +317,13 @@ export function spotConditions(candles: Candle[], minutes: number, now: number):
 // old range, a directional body and a finish in the outer third of the bar.
 export function rejectedLevel(bar: Candle, low: number, high: number, volumeRatio: number) {
   if (
-    bar.closed === false ||
+    (bar.closed !== undefined && bar.closed !== true) ||
     ![low, high, volumeRatio, bar.open, bar.high, bar.low, bar.close].every(Number.isFinite) ||
     !(volumeRatio >= 1.2) ||
-    !(low < high) ||
+    !(low > 0 && low < high) ||
+    bar.low <= 0 ||
+    bar.high < Math.max(bar.open, bar.close) ||
+    bar.low > Math.min(bar.open, bar.close) ||
     !(bar.high > bar.low) ||
     bar.close <= low ||
     bar.close >= high
@@ -273,11 +339,14 @@ export function rejectedLevel(bar: Candle, low: number, high: number, volumeRati
 
 export type SignalMatch = {
   strong: boolean;
+  pullbackRisk: boolean;
+  deepSweep: boolean;
   adx: number | null;
   symbol: string;
   side: "Bullish" | "Bearish";
   priceChange: number;
   oiChange: number | null;
+  oiSource?: "Binance" | "Bybit" | "Gate";
   distance: number | null;
   rangeEvent: Analysis["rangeEvent"];
   volumeRatio: number;
@@ -299,6 +368,7 @@ export function chartTrend(candles: Candle[], minutes: number, now: number) {
   return {
     direction: reading.priceTrend,
     rangeEvent: reading.rangeEvent,
+    alertConflict: reading.alertConflict,
     distance: reading.distance,
     breakout: reading.rangeStatus,
     volume: reading.volumeRatio,
@@ -322,15 +392,19 @@ export function againstTrend(
 export function scanRow(symbol: string, spot: SpotCondition, change: number | null, end: number) {
   if (
     spot.closedAt !== end ||
+    !usableVolatility(spot.atr, spot.distance) ||
     spot.priceChange === null ||
     spot.rsi === null ||
     spot.volumeRatio === null
   )
     return null;
+  if (spot.alertConflict) return [];
   const oiChange = change !== null && Number.isFinite(change) ? change : null;
   const analysis = confirmInterest(spot, oiChange);
   const base = {
     symbol,
+    pullbackRisk: false,
+    deepSweep: false,
     priceChange: spot.priceChange,
     volumeRatio: spot.volumeRatio,
     adx: spot.adx,
@@ -347,9 +421,18 @@ export function scanRow(symbol: string, spot: SpotCondition, change: number | nu
       rangeEvent: null,
     });
   }
+  if (spot.extended)
+    matches.push({
+      ...base,
+      side: spot.state === "Rising" ? "Bearish" : "Bullish",
+      strong: false,
+      pullbackRisk: true,
+      rangeEvent: null,
+    });
   if (spot.rangeEvent)
     matches.push({
       ...base,
+      deepSweep: spot.deepSweep,
       side: spot.rangeEvent === "Low reclaimed" ? "Bullish" : "Bearish",
       strong: false,
       rangeEvent: spot.rangeEvent,
@@ -357,7 +440,7 @@ export function scanRow(symbol: string, spot: SpotCondition, change: number | nu
   return matches;
 }
 
-export type ScanFilter = "Momentum" | "Breakouts" | "Failed breaks";
+export type ScanFilter = "Momentum" | "Breakouts" | "Failed breaks" | "Pullback risk";
 export type ScanSort = "Relative volume" | "OI change" | "Trend strength" | "EMA distance";
 export function scanResults(
   matches: SignalMatch[],
@@ -368,9 +451,11 @@ export function scanResults(
   const selected = matches.filter(
     (r) =>
       (!watch || watch.has(r.symbol)) &&
-      (filter === "Failed breaks"
-        ? !!r.rangeEvent
-        : !r.rangeEvent && (filter === "Momentum" || r.strong)),
+      (filter === "Pullback risk"
+        ? r.pullbackRisk
+        : filter === "Failed breaks"
+          ? !!r.rangeEvent
+          : !r.pullbackRisk && !r.rangeEvent && (filter === "Momentum" || r.strong)),
   );
   const value = (row: SignalMatch) =>
     sort === "EMA distance"
@@ -391,34 +476,119 @@ export function scanResults(
   });
 }
 
-// A directional summary needs confirmation from a second closed timeframe.
+type Reading = Analysis | SpotCondition;
+type ClosedPeriod = Reading & { minutes: number; closedAt: number; close: number };
+
+function usablePeriod(row: Reading | null): row is ClosedPeriod {
+  return (
+    row != null &&
+    row.state !== "Unavailable" &&
+    row.minutes !== null &&
+    [5, 15, 60].includes(row.minutes) &&
+    row.closedAt !== null &&
+    Number.isSafeInteger(row.closedAt) &&
+    row.closedAt > 0 &&
+    row.closedAt % (row.minutes * 60_000) === 0 &&
+    row.close !== null &&
+    Number.isFinite(row.close) &&
+    row.close > 0 &&
+    row.priceTrend != null &&
+    Number.isFinite(row.priceChange) &&
+    Number.isFinite(row.rsi) &&
+    Number.isFinite(row.volumeRatio) &&
+    usableVolatility(row.atr, row.distance)
+  );
+}
+
+function interestCheck(row: Reading) {
+  return row.checks?.find((check) => check.name === "Open interest")?.passed;
+}
+
+// All three periods need data. Only the selected period and one other
+// need rising OI and aligned momentum. A measured flat or falling OI
+// reading counts toward coverage but never toward confirmation.
 export function timeframeSummary(rows: (Analysis | null)[], selected: number) {
+  return summarizeTimeframes(rows, selected, "live");
+}
+
+// Historical spot proxy. Coverage counts valid price periods here, and
+// the replay never fabricates an OI reading or a confirmed Analysis.
+export function spotTimeframeSummary(rows: (SpotCondition | null)[], selected: number) {
+  return summarizeTimeframes(rows, selected, "spot");
+}
+
+function summarizeTimeframes(rows: (Reading | null)[], selected: number, source: "live" | "spot") {
+  const spotOnly = source === "spot";
   const current = rows[selected];
-  const up = rows.filter((row) => row?.state === "Long bias").length;
-  const down = rows.filter((row) => row?.state === "Short bias").length;
-  const covered = rows.filter(
-    (row) => row?.closedAt && row.checks.find((c) => c.name === "Open interest")?.passed != null,
-  ).length;
+  const samples = rows.filter(usablePeriod);
+  const available = spotOnly
+    ? samples
+    : samples.filter((row) => typeof interestCheck(row) === "boolean");
+  const covered = new Set(available.map((row) => row.minutes)).size;
   const result = (title: string, detail: string, side: "up" | "down" | "wait" = "wait") => ({
     title,
     detail,
     side,
     covered,
   });
-  if (!current?.closedAt)
-    return result("Waiting for data", current?.reason ?? "Checking closed candles and open interest.");
+  if (!usablePeriod(current))
+    return result(
+      "Waiting for data",
+      current?.state === "Unavailable" ? current.reason : "Checking closed candles.",
+    );
+  if (samples.some((row) => row.alertConflict))
+    return result(
+      "Conflicting alerts",
+      current.alertConflict
+        ? conflictingAlerts
+        : "A failed break and pullback warning disagree on another timeframe.",
+    );
+  if (current.extended)
+    return result(current.direction === "Up" ? "Pullback risk" : "Rebound risk", current.reason);
+  if (rows.length !== 3 || new Set(samples.map((row) => row.minutes)).size !== 3)
+    return result("Waiting for data", "Closed candles are needed for 5m, 15m and 1h.");
+  const latest = Math.max(...samples.map((row) => row.closedAt));
+  const prices = new Map<number, number>();
+  for (const row of samples) {
+    // Larger intervals can still refer to an earlier close in this snapshot.
+    const step = row.minutes * 60_000;
+    if (row.closedAt !== Math.floor(latest / step) * step)
+      return result("Waiting for data", "The timeframes do not share a current snapshot.");
+    if (prices.has(row.closedAt) && prices.get(row.closedAt) !== row.close)
+      return result("Conflicting closes", "Timeframes ending together report different close prices.");
+    prices.set(row.closedAt, row.close);
+  }
+  const rising = spotOnly ? "Rising" : "Long bias";
+  const falling = spotOnly ? "Falling" : "Short bias";
+  const supported = available.filter(
+    (row) => !momentumWarning(row) && (spotOnly || interestCheck(row) === true),
+  );
+  const up = supported.filter((row) => row.state === rising).length;
+  const down = supported.filter((row) => row.state === falling).length;
   if (up && down)
     return result("Conflicting signals", "Long and short conditions appear on different timeframes.");
-  if (current.state === "Wait") return result("Wait", current.reason);
-  const bullish = current.state === "Long bias";
+  if (current.state === "Wait" || current.rangeConflict) return result("Wait", current.reason);
+  if (samples.some((row) => row.extended))
+    return result(
+      "Wait",
+      "Another timeframe is stretched. Check the pullback warning before relying on momentum.",
+    );
+  const bullish = current.state === rising;
   const count = bullish ? up : down;
-  if (rows.some((row) => row?.priceTrend === (bullish ? "Bearish" : "Bullish")))
+  if (samples.some((row) => row.priceTrend === (bullish ? "Bearish" : "Bullish")))
     return result("Mixed trends", "Another timeframe has an opposing price trend.");
-  if (count < 2)
-    return result("Single timeframe", "Only the selected timeframe meets all four momentum checks.");
+  if (samples.some((row) => row.rangeEvent === (bullish ? "High rejected" : "Low reclaimed")))
+    return result("Range conflict", "A failed break on one of the timeframes opposes this move.");
+  if (covered !== 3)
+    return result("Waiting for data", "Open interest is needed at each of the three candle closes.");
+  if (!supported.includes(current))
+    return result("Wait", "Open interest must rise on the selected timeframe.");
+  const checks = spotOnly ? "three spot checks" : "four momentum checks";
+  if ((!bullish && current.state !== falling) || count < 2)
+    return result("Single timeframe", "Only the selected timeframe meets all " + checks + ".");
   return result(
-    bullish ? "Bullish alignment" : "Bearish alignment",
-    count + " of " + rows.length + " timeframes meet all four momentum checks.",
+    (bullish ? "Bullish" : "Bearish") + (spotOnly ? " spot alignment" : " alignment"),
+    count + " of " + rows.length + " timeframes meet all " + checks + ".",
     bullish ? "up" : "down",
   );
 }

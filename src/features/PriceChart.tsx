@@ -1,5 +1,5 @@
 "use client";
-import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   createChart,
   createSeriesMarkers,
@@ -14,6 +14,8 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { price, priceDigits, short } from "@/lib/format";
+import { applyChartPrint } from "@/lib/chartPrint";
+import { useLivePrice, type LiveMarket } from "./LiveSpotPrice";
 import type { Candle } from "@/lib/market";
 import type { PaperChart } from "./paperChart";
 import { createExitLayer, type ChartExits } from "./chartExits";
@@ -29,15 +31,17 @@ export type ChartControls = {
   screenshot: () => HTMLCanvasElement;
 };
 
-type ChartProps = DrawingProps & {
-  candles: Candle[];
-  line: boolean;
-  interval: number;
-  orders?: PaperChart;
-  exits?: ChartExits;
-  indicators: IndicatorSettings;
-  onControls: (controls: ChartControls | null) => void;
-};
+type ChartProps = DrawingProps &
+  LiveMarket & {
+    asOf?: number;
+    candles: Candle[];
+    line: boolean;
+    interval: number;
+    orders?: PaperChart;
+    exits?: ChartExits;
+    indicators: IndicatorSettings;
+    onControls: (controls: ChartControls | null) => void;
+  };
 
 function chartPalette() {
   const dark = document.documentElement.dataset.theme === "dark";
@@ -71,7 +75,14 @@ const bar = (c: Candle) => ({ ...c, time: c.time as UTCTimestamp });
 const area = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.close });
 
 export default memo(function PriceChart(props: ChartProps) {
-  const { candles, line, interval, orders, onControls } = props;
+  const { candles: history, line, interval, orders, onControls } = props;
+  // Follow the selected venue independently of the full dashboard. Leave the
+  // 500-market table, historical replay and closed-candle studies untouched.
+  const print = useLivePrice(props, props.asOf);
+  const candles = useMemo(
+    () => applyChartPrint(history, interval, print?.price, print?.asOf, print?.bounds?.get(interval)),
+    [history, interval, print],
+  );
   const publishControls = useEffectEvent((value: ChartControls | null) => onControls(value));
   const container = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -230,7 +241,14 @@ export default memo(function PriceChart(props: ChartProps) {
       const { candles: rows, orders: nextOrders } = next;
       if (!rows.length) return;
       const last = rows[rows.length - 1];
-      const newHistory = prev[0] !== rows[0] || prev.length !== rows.length;
+      // Short REST refreshes can correct the preceding three bars. A live
+      // print replaces only the last bar, so it retains the fast update path.
+      const newHistory =
+        prev[0] !== rows[0] ||
+        prev.length !== rows.length ||
+        prev.at(-2) !== rows.at(-2) ||
+        prev.at(-3) !== rows.at(-3) ||
+        prev.at(-4) !== rows.at(-4);
       if (newHistory) {
         candleSeries?.setData(rows.map(bar));
         lineSeries?.setData(rows.map(area));
@@ -262,8 +280,8 @@ export default memo(function PriceChart(props: ChartProps) {
     };
   }, [line, interval, digits, isPaper, editable]);
   useEffect(() => {
-    updater.current(props);
-  }, [props]);
+    updater.current(candles === history ? props : { ...props, candles });
+  }, [props, candles, history]);
   const c = hover ?? candles.at(-1);
   return (
     <>

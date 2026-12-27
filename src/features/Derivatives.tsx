@@ -1,19 +1,19 @@
 "use client";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ExternalLink, Pause, Play, RefreshCw } from "lucide-react";
-import { periods, type Period } from "@/lib/derivativeBias";
+import { maxBiasAge, periods, type Period } from "@/lib/derivativeBias";
 import { clock, short } from "@/lib/format";
 import { usePerpetual } from "@/lib/usePerpetual";
-import { staleAfter, type LiquidationOrder } from "@/lib/perpetualStream";
+import { perpetualQuote, type LiquidationOrder } from "@/lib/perpetualStream";
 import type { DerivativePoint, FundingRecord, DerivativesSnapshot } from "@/lib/derivatives";
 import { accountShares, interestChange, liquidationWindow } from "./positioning";
 import { levelPrice } from "./heatGrid";
+import { LoadingPulse } from "./Loading";
 import s from "./derivatives.module.css";
 
 const date = (time: number) => new Date(time).toISOString().slice(5, 16).replace("T", " ");
 const percent = (n: number) => (n > 0 ? "+" : "") + (100 * n).toFixed(4) + "%";
 const empty: DerivativePoint[] = [];
-const noFunding: FundingRecord[] = [];
 function timer(ms: number) {
   const sec = Math.max(0, Math.ceil(ms / 1000));
   return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
@@ -21,8 +21,54 @@ function timer(ms: number) {
     .join(":");
 }
 
-function useSnapshot(symbol: string) {
-  const [data, setData] = useState<DerivativesSnapshot>();
+// The dashboard remounts on each symbol change. Keep only recent verified
+// contracts in this tab and revalidate immediately, including on a cache hit.
+const recent = new Map<string, { savedAt: number; data: DerivativesSnapshot }>();
+
+function currentFunding(quote: DerivativesSnapshot["funding"], now: number) {
+  return quote && now > 0 && quote.asOf <= now + 5000 && quote.next > now && now - quote.asOf < 60_000
+    ? quote
+    : null;
+}
+
+function currentPoint(points: DerivativePoint[], now: number) {
+  const latest = points.at(-1);
+  return latest && now > 0 && latest.time <= now + 5000 && now - latest.time <= maxBiasAge
+    ? latest
+    : null;
+}
+
+function cachedSnapshot(symbol: string, now: number) {
+  const entry = recent.get(symbol);
+  if (!entry || entry.savedAt > now + 5000 || now - entry.savedAt >= 60_000) return;
+  const { data } = entry;
+  if (currentPoint(data.points, now) || currentFunding(data.funding, now)) return data;
+}
+
+function remember(result: DerivativesSnapshot) {
+  const savedAt = Date.now();
+  const previous = cachedSnapshot(result.symbol, savedAt);
+  recent.delete(result.symbol);
+  if (!result.contract) return result;
+
+  // The endpoint can return one resource while another is unavailable.
+  // Never carry a quote past settlement or combine different contract names.
+  const data = { ...result };
+  if (previous?.contract === result.contract) {
+    const quote = currentFunding(previous.funding, savedAt);
+    if (quote && (!data.funding || quote.asOf>data.funding.asOf)) data.funding = quote;
+    if (!data.points.length && currentPoint(previous.points, savedAt)) data.points = previous.points;
+    if (!data.fundingHistory.length && quote && data.funding?.next === quote.next)
+      data.fundingHistory = previous.fundingHistory;
+  }
+  recent.set(result.symbol, { savedAt, data });
+  if (recent.size > 8) recent.delete(recent.keys().next().value!);
+  return data;
+}
+
+function useSnapshot(symbol: string, now: number) {
+  const [snapshot, setSnapshot] = useState(() => cachedSnapshot(symbol, now));
+  const data = snapshot?.symbol === symbol ? snapshot : undefined;
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(true);
   const [revision, setRevision] = useState(0);
@@ -38,18 +84,20 @@ function useSnapshot(symbol: string) {
       try {
         const res = await fetch("/api/derivatives?symbol=" + encodeURIComponent(symbol), {
           cache: "no-store",
+          priority: "high",
           signal: AbortSignal.any([signal, AbortSignal.timeout(15500)]),
         });
         if (!res.ok) throw Error();
         const result: DerivativesSnapshot = await res.json();
         if (
           result.symbol !== symbol ||
+          (result.contract !== null && typeof result.contract !== "string") ||
           !Array.isArray(result.points) ||
           !Array.isArray(result.fundingHistory)
         )
           throw Error();
         if (!signal.aborted) {
-          setData(result);
+          setSnapshot(remember(result));
           setFailed(false);
         }
       } catch {
@@ -67,7 +115,7 @@ function useSnapshot(symbol: string) {
       if (!document.hidden) void poll();
     };
     document.addEventListener("visibilitychange", resume);
-    timer = setTimeout(poll, 0);
+    queueMicrotask(poll);
     return () => {
       controller.abort();
       clearTimeout(timer);
@@ -75,6 +123,19 @@ function useSnapshot(symbol: string) {
     };
   }, [revision, symbol]);
   return { data, busy, failed, retry: () => setRevision((i) => i + 1) };
+}
+
+function navigateBars(e: KeyboardEvent<HTMLButtonElement>) {
+  const button = e.currentTarget;
+  const target = {
+    ArrowRight: button.nextElementSibling,
+    ArrowLeft: button.previousElementSibling,
+    Home: button.parentElement?.firstElementChild,
+    End: button.parentElement?.querySelector("button:last-of-type"),
+  }[e.key];
+  if (target === undefined) return;
+  e.preventDefault();
+  if (target instanceof HTMLButtonElement) target.focus();
 }
 
 const Liquidations = memo(function Liquidations({
@@ -91,6 +152,7 @@ const Liquidations = memo(function Liquidations({
   const [chosen, setChosen] = useState<number | null>(null);
   const stats = useMemo(() => liquidationWindow(points, minutes, through), [points, minutes, through]);
   const selected = stats?.buckets.find((b) => b.time === chosen);
+  const focusTime = selected?.time ?? stats?.buckets.at(-1)?.time;
   return (
     <section className={"panel " + s.card} aria-label="Liquidation tracker">
       <div className={s.heading}>
@@ -126,15 +188,22 @@ const Liquidations = memo(function Liquidations({
         <div>
           <div
             className={s.histogram}
+            role="group"
+            aria-label="Liquidations by time. Use the left and right arrow keys to explore."
             onPointerLeave={() => setChosen(null)}
             onBlur={() => setChosen(null)}
           >
-            {stats.buckets.map((b, i) => {
+            {stats.buckets.map((b) => {
               const label =
                 clock(b.time) +
                 " UTC · " +
                 (b.observed
-                  ? "Longs " + short(b.longs) + " · Shorts " + short(b.shorts) + " USDT"
+                  ? "Longs " +
+                    short(b.longs) +
+                    " · Shorts " +
+                    short(b.shorts) +
+                    " USDT" +
+                    (b.observed < stats.span ? " · Partial" : "")
                   : "No data");
               return (
                 <button
@@ -146,21 +215,8 @@ const Liquidations = memo(function Liquidations({
                   onPointerEnter={() => setChosen(b.time)}
                   onFocus={() => setChosen(b.time)}
                   onClick={() => setChosen(b.time)}
-                  tabIndex={
-                    i === (selected ? stats.buckets.indexOf(selected) : stats.buckets.length - 1)
-                      ? 0
-                      : -1
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                      e.preventDefault();
-                      const el =
-                        e.key === "ArrowRight"
-                          ? e.currentTarget.nextElementSibling
-                          : e.currentTarget.previousElementSibling;
-                      if (el instanceof HTMLButtonElement) el.focus();
-                    }
-                  }}
+                  tabIndex={b.time === focusTime ? 0 : -1}
+                  onKeyDown={navigateBars}
                 >
                   {b.longs > 0 && (
                     <i style={{ height: Math.max(1, (b.longs / stats.peak) * 48) + "%" }} />
@@ -241,14 +297,22 @@ const FundingHistory = memo(function FundingHistory({ history }: { history: Fund
     <section className={"panel " + s.card} aria-label="Funding history">
       <div className={s.heading}>
         <h2>Funding history</h2>
-        <small>{history.length} settlements</small>
+        <small>
+          {history.length} {history.length === 1 ? "settlement" : "settlements"}
+        </small>
       </div>
       {active ? (
         <>
           <div className={s.latest}>
             <strong>{percent(active.rate)}</strong> · {date(active.time)} UTC
           </div>
-          <div className={s.history} onPointerLeave={() => setTime(null)} onBlur={() => setTime(null)}>
+          <div
+            className={s.history}
+            role="group"
+            aria-label="Settled funding rates. Use the left and right arrow keys to explore."
+            onPointerLeave={() => setTime(null)}
+            onBlur={() => setTime(null)}
+          >
             {history.map(({ time, rate }) => (
               <button
                 key={time}
@@ -256,6 +320,8 @@ const FundingHistory = memo(function FundingHistory({ history }: { history: Fund
                 onPointerEnter={() => setTime(time)}
                 onFocus={() => setTime(time)}
                 onClick={() => setTime(time)}
+                tabIndex={active.time === time ? 0 : -1}
+                onKeyDown={navigateBars}
                 aria-pressed={active.time === time}
                 aria-label={date(time) + " UTC, " + percent(rate)}
               >
@@ -346,58 +412,79 @@ export default memo(function Derivatives({
   period: Period;
   setPeriod: (n: Period) => void;
 }) {
-  const { data, busy, failed, retry } = useSnapshot(symbol);
+  const { data, busy, failed, retry } = useSnapshot(symbol, now);
   const feed = usePerpetual(data?.contract ?? null);
-  const live =
-    feed.status === "live" &&
-    feed.ticker &&
-    now > 0 &&
-    feed.ticker.time <= now + 5000 &&
-    now - feed.ticker.time < staleAfter
-      ? feed.ticker
-      : null;
-  const funding =
-    data?.funding &&
-    now > 0 &&
-    data.funding.asOf <= now + 5000 &&
-    data.funding.next > now &&
-    now - data.funding.asOf < 60000
-      ? data.funding
-      : null;
+  const live = perpetualQuote(feed, data?.funding ?? null, now);
+  const funding = currentFunding(data?.funding ?? null, now);
+  const asOf = live?.time ?? funding?.asOf;
+  const header = (
+    <div className={s.heading}>
+      <div className={s.row}>
+        <h2 title={data?.contract ?? undefined}>
+          {data?.contract
+            ? data.contract.replace("_", "/") + " · Gate perpetual"
+            : symbol + "/USDT · Perpetuals"}
+        </h2>
+        {data?.contract && (
+          <span className={s.state} data-live={!!live} role="status">
+            {live
+              ? "Live"
+              : funding
+                ? "Snapshot"
+                : feed.status === "connecting"
+                  ? "Connecting"
+                  : "Quote unavailable"}
+          </span>
+        )}
+        {asOf && <small>{clock(asOf)} UTC</small>}
+      </div>
+      <button
+        className="control"
+        disabled={busy}
+        aria-label={`${busy ? "Updating" : "Refresh"} ${symbol} derivatives`}
+        aria-busy={busy}
+        onClick={retry}
+      >
+        <RefreshCw size={14} aria-hidden="true" />
+        <span>{busy ? "Updating…" : "Refresh"}</span>
+      </button>
+    </div>
+  );
+
+  if (!data?.contract) {
+    return (
+      <section className={"panel " + s.contract} aria-label="Perpetual contract">
+        {header}
+        <div className={s.fallback}>
+          {busy ? (
+            <LoadingPulse label={`Checking ${symbol} perpetual data…`} />
+          ) : (
+            <p role="status">
+              {failed
+                ? "Could not load Gate data. Retrying automatically."
+                : "No verified Gate perpetual for this market. Try another coin or refresh."}
+            </p>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   const rate = live?.rate ?? funding?.rate;
   const mark = live?.mark ?? funding?.mark;
   const index = live?.index ?? funding?.index;
-  const latest = data?.points.at(-1);
-  const point =
-    latest && now > 0 && latest.time <= now + 5000 && now - latest.time <= 300000 ? latest : null;
-  const oiDelta = interestChange(data?.points ?? empty, point);
+  const point = currentPoint(data.points, now);
+  const oiDelta = interestChange(data.points, point);
   const through = point?.time ?? 0;
-  const asOf = live?.time ?? funding?.asOf;
   return (
     <>
       <section className={"panel " + s.contract} aria-label="Perpetual contract">
-        <div className={s.heading}>
-          <div className={s.row}>
-            <h2 title={data?.contract ?? undefined}>
-              {data?.contract?.replace("_", "/") ?? symbol + "/USDT"} · Gate perpetual
-            </h2>
-            <span className={s.state} data-live={!!live}>
-              {live ? "Live" : funding ? "Snapshot" : !data && busy ? "Connecting" : "Unavailable"}
-            </span>
-            {asOf && <small>{clock(asOf)} UTC</small>}
-          </div>
-          <button className="control" disabled={busy} onClick={retry}>
-            <RefreshCw size={13} />
-            {busy ? "Updating…" : "Refresh"}
-          </button>
-        </div>
-        {((!data && !busy) || failed || (data && !data.contract) || (data?.contract && !point)) && (
+        {header}
+        {(failed || !point) && (
           <p role="status" className={"offline-note " + s.notice}>
-            {failed || !data
+            {failed
               ? "Could not refresh Gate data. Retrying automatically."
-              : !data.contract
-                ? "No verified Gate perpetual for this market. Try another coin or refresh."
-                : "Waiting for recent Gate contract data. Dashes mark unavailable values."}
+              : "Waiting for recent Gate contract data. Dashes mark unavailable values."}
           </p>
         )}
         <div className={s.metrics}>
@@ -445,10 +532,9 @@ export default memo(function Derivatives({
       </section>
       <div className={s.pair}>
         <Liquidations
-          key={period}
           minutes={period}
           setMinutes={setPeriod}
-          points={point && data ? data.points : empty}
+          points={point ? data.points : empty}
           through={through}
         />
         <section className={"panel " + s.card} aria-label="Long/short ratio">
@@ -464,8 +550,8 @@ export default memo(function Derivatives({
         </section>
       </div>
       <div className={s.pair}>
-        <FundingHistory history={data?.fundingHistory ?? noFunding} />
-        <Tape events={feed.events} live={feed.subscribed} />
+        <FundingHistory history={data.fundingHistory} />
+        <Tape key={data.contract} events={feed.events} live={feed.subscribed} />
       </div>
       <details className={"panel " + s.note}>
         <summary>Data sources and timing</summary>

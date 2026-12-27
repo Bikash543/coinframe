@@ -1,0 +1,70 @@
+.form[aria-label] {
+  gap: 10px;
+}
+.form h3 {
+  scroll-margin-top: calc(var(--bar) + 30px);
+}
+.paper {
+  color: var(--blue);
+  font-weight: 560;
+}
+.market,
+.freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.market {
+  color: var(--body);
+  font-weight: 590;
+}
+.freshness {
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 460;
+}
+.freshness::before {
+  content: "";
+  height: 6px;
+  width: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+}
+.freshness[data-ready="true"]::before {
+  background: var(--green);
+}
+.form input:is(:out-of-range, [aria-invalid="true"]) {
+  border-color: var(--red);
+}
+.totals {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px 10px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.totals b {
+  margin-left: auto;
+  text-align: right;
+  font-size: 12px;
+}
+.totals > div:first-child b {
+  font-size: 13px;
+  color: var(--blue);
+}
+.fee {
+  display: grid;
+  gap: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .form :is(button, input) {
+    transition: none;
+  }
+}

@@ -60,6 +60,9 @@ export function describeStrategy(rules: Strategy): string {
   return rules.exit.length ? entry + " Exit when " + describeConditions(rules.exit) + "." : entry;
 }
 
+// "Close" may start a price comparison or a request to exit a position.
+const closeCue = /^(?:when|if|once|whenever|the|my|position|trade|long|short|:)$/;
+
 // Make common formatting from chat assistants readable without dropping unknown rules.
 function normalize(text: string) {
   const lines = text
@@ -68,7 +71,13 @@ function normalize(text: string) {
     .replace(/^\s*\x60{3}(?:text|plaintext|markdown|md)?[ \t]*\n([\s\S]*?)\n[ \t]*\x60{3}\s*$/, "$1")
     .replace(/≥/g, ">=")
     .replace(/≤/g, "<=")
-    .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (n) => n.replaceAll(",", ""))
+    .replace(/\b\d+(?:[.,]\d+)+/g, (n) => {
+      if (!n.includes(",")) return n;
+      // Never turn a decimal comma such as 0,005 into a price of 5.
+      if (!/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(n))
+        throw Error("Use a decimal point for fractions and commas only for thousands, as in 1,000.25.");
+      return n.replaceAll(",", "");
+    })
     .replace(/\bexponential moving average\b/g, "ema")
     .replace(/\bsimple moving average\b/g, "sma")
     .replace(/\brelative strength index\b/g, "rsi")
@@ -83,7 +92,7 @@ function normalize(text: string) {
       .trim()
       .replace(/^(?:#{1,6}|[-•*]|\d+[.)])\s+/, "")
       .replace(
-        /\*\*(.+?)\*\*|__(.+?)__|\x60([^\x60]+)\x60/g,
+        /(?<!\w)(?:\*\*([^*]+)\*\*|__([^_]+)__|\x60([^\x60]+)\x60)(?!\w)/g,
         (_, bold, emphasis, inline) => bold || emphasis || inline,
       )
       .replace(
@@ -93,11 +102,13 @@ function normalize(text: string) {
       .trim();
     if (!line || /^(?:trading )?strategy(?: rules)?:?$/.test(line)) continue;
     // Comparison lists under a heading mean AND, unless the author gave a connector.
+    const afterClose = line.match(/^close\b\s*([a-z]+|:)/)?.[1];
     if (
+      !closeCue.test(afterClose ?? "") &&
       /(?:\d|\)|\bprice|\bclose|\bopen|\bhigh|\blow|\bvolume|\boverbought|\boversold)[,;.]?$/.test(
         result,
       ) &&
-      /^(?:the\s+)?(?:price\b|close\b(?!\s+(?:when|if|the|my|position|trade|long|short))|open\b(?!\s+(?:a|long|short|buy|sell)\b)|closing\b|opening\b|high\b|low\b|volume\b|volumesma|rsi|ema|sma|atr|highest|lowest|\d+(?:-period)?\s*(?:ema|sma|rsi|atr|volumesma)|\()/.test(
+      /^(?:the\s+)?(?:price\b|close\b|open\b(?!\s+(?:a|long|short|buy|sell)\b)|closing\b|opening\b|high\b|low\b|volume\b|volumesma|rsi|ema|sma|atr|highest|lowest|\d+(?:-period)?\s*(?:ema|sma|rsi|atr|volumesma)|\()/.test(
         line,
       )
     ) {
@@ -139,6 +150,10 @@ export function parseStrategy(text: string): Strategy {
 
   function invalid(reason: string): never {
     const word = current();
+    if (["*", "/", "+", "^"].includes(word))
+      throw Error(
+        "Arithmetic is unsupported. Compare two values directly, for example close > EMA(20).",
+      );
     if (word === "slippage")
       throw Error("Enter slippage as a whole number from 0 to 100 bps, e.g. Slippage 5 bps.");
     if (
@@ -214,8 +229,13 @@ export function parseStrategy(text: string): Strategy {
 
   function operator(): Condition["op"] {
     if (take("cross", "crosses", "crossing")) {
-      if (take("above", "over", "up")) return "crossAbove";
-      if (take("below", "under", "down")) return "crossBelow";
+      if (take("up", "down")) {
+        const up = tokens[index - 1] === "up";
+        take("through");
+        return up ? "crossAbove" : "crossBelow";
+      }
+      if (take("above", "over")) return "crossAbove";
+      if (take("below", "under")) return "crossBelow";
       invalid("Choose crosses above or crosses below.");
     }
     if (take("rises", "breaks", "moves", "falls", "drops", "goes")) {
@@ -253,13 +273,16 @@ export function parseStrategy(text: string): Strategy {
     if (left.kind === "number" && right.kind === "number") {
       throw Error("Compare at least one candle value or indicator in each condition.");
     }
+    const currency = tokens.slice(start, index).includes("$");
+    if (currency && (left.kind === "rsi" || right.kind === "rsi"))
+      throw Error("Use a plain number for RSI, for example RSI(14) < 30.");
     // Volume is measured in units of the traded asset. Compare like units.
     const isVolume = (kind: Operand["kind"]) => kind === "volume" || kind === "volumesma";
     if (
       (isVolume(left.kind) || isVolume(right.kind)) &&
       ((!isVolume(left.kind) && left.kind !== "number") ||
         (!isVolume(right.kind) && right.kind !== "number") ||
-        tokens.slice(start, index).includes("$"))
+        currency)
     ) {
       throw Error("Compare volume with volumeSMA(20) or a quantity in units of the coin.");
     }
@@ -269,11 +292,12 @@ export function parseStrategy(text: string): Strategy {
     return { left, op, right };
   }
 
-  function action(at: number) {
+  function startsExit(at: number) {
+    if (tokens[at] === "then") at++;
     const verb = tokens[at];
     return (
       ["exit", "sell", "buy", "cover"].includes(verb) ||
-      (verb === "close" && ["the", "position", "trade", "when", "if", ":"].includes(tokens[at + 1]))
+      (verb === "close" && closeCue.test(tokens[at + 1]))
     );
   }
 
@@ -292,7 +316,7 @@ export function parseStrategy(text: string): Strategy {
           all.push(comparison());
         }
         if (current() === "," && ["and", "or"].includes(tokens[index + 1])) index++;
-        if (current() === "and" && action(index + 1)) break;
+        if (current() === "and" && startsExit(index + 1)) break;
         if (!take("and", "&&")) break;
       }
       any.push(all.length === 1 ? all[0] : { all });
@@ -308,9 +332,12 @@ export function parseStrategy(text: string): Strategy {
   function direction(): Strategy["side"] {
     take("go", "enter", "open");
     take("a");
+    const verb = current();
     const side = take("long", "buy") ? "Long" : take("short", "sell") ? "Short" : null;
     if (!side)
       invalid("State a direction. Try Buy when close > EMA(20) or Go short when close < SMA(50).");
+    if (verb === "sell") take("short");
+    if (verb === "buy") take("long");
     take("position", "trade");
     return side;
   }
@@ -332,16 +359,26 @@ export function parseStrategy(text: string): Strategy {
       index += 2;
     if (take("exit", "close")) {
       take("the", "my");
+      if (current() === (side === "Long" ? "short" : "long"))
+        invalid("Close the same position you opened. Use Exit when followed by a comparison.");
       take(side.toLowerCase());
       take("position", "trade");
       return;
     }
+    if (
+      (current() === "sell" && tokens[index + 1] === "short") ||
+      (current() === "buy" && tokens[index + 1] === "long")
+    )
+      invalid("Use a single direction. Start a closing rule with Exit when.");
     if (side === "Long" && take("sell")) return;
-    if (side === "Short" && (take("cover") || take("buy"))) {
+    if (side === "Short" && take("cover")) return;
+    if (side === "Short" && take("buy")) {
       if (take("to") && !take("cover")) invalid("Use Buy to cover for a short exit.");
       return;
     }
-    invalid("Use a single direction. For a closing rule, write Exit when followed by a comparison.");
+    if (["go", "enter", "open", "long", "short", "sell", "buy", "cover"].includes(current()))
+      invalid("Use a single direction. For a closing rule, write Exit when followed by a comparison.");
+    invalid("Join comparisons with AND or OR, or use Exit when for a closing rule.");
   }
 
   let side: Strategy["side"];
@@ -376,6 +413,7 @@ export function parseStrategy(text: string): Strategy {
   let exit: Clause[] = [];
   if (current()) {
     if (separator === ",") take("and");
+    if (startsExit(index)) take("then");
     if (take("if", "when", "whenever", "once")) {
       exit = conditions();
       afterCondition();

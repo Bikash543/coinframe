@@ -1,0 +1,353 @@
+{
+  "first": "2026-12-01",
+  "last": "2026-12-24",
+  "markets": 21,
+  "candles": 145152,
+  "costs": [
+    0,
+    5,
+    10,
+    20
+  ],
+  "rows": [
+    {
+      "minutes": 5,
+      "results": [
+        {
+          "rule": "Momentum",
+          "count": 12876,
+          "hits": 5870,
+          "wins": [
+            5870,
+            5314,
+            4565,
+            3311
+          ],
+          "gross": 2570.529082
+        },
+        {
+          "rule": "Breakout",
+          "count": 3032,
+          "hits": 1405,
+          "wins": [
+            1405,
+            1262,
+            1088,
+            836
+          ],
+          "gross": 8409.540888
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 5519,
+          "hits": 2468,
+          "wins": [
+            2468,
+            2226,
+            1905,
+            1374
+          ],
+          "gross": 362.725975
+        },
+        {
+          "rule": "Failed break",
+          "count": 1947,
+          "hits": 898,
+          "wins": [
+            898,
+            822,
+            726,
+            536
+          ],
+          "gross": -9124.573998
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 11729,
+          "hits": 5338,
+          "wins": [
+            5338,
+            4817,
+            4127,
+            2945
+          ],
+          "gross": 1141.621956
+        },
+        {
+          "rule": "Stretched move",
+          "count": 2047,
+          "hits": 952,
+          "wins": [
+            952,
+            871,
+            766,
+            593
+          ],
+          "gross": 4850.719962
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 2047,
+          "hits": 988,
+          "wins": [
+            988,
+            901,
+            789,
+            584
+          ],
+          "gross": -4850.719962
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 720,
+          "hits": 335,
+          "wins": [
+            335,
+            309,
+            271,
+            207
+          ],
+          "gross": -306.239557
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 2746,
+          "hits": 1209,
+          "wins": [
+            1209,
+            1103,
+            961,
+            711
+          ],
+          "gross": 1345.643886
+        }
+      ]
+    },
+    {
+      "minutes": 15,
+      "results": [
+        {
+          "rule": "Momentum",
+          "count": 4310,
+          "hits": 2007,
+          "wins": [
+            2007,
+            1919,
+            1758,
+            1443
+          ],
+          "gross": 10289.665414
+        },
+        {
+          "rule": "Breakout",
+          "count": 1051,
+          "hits": 471,
+          "wins": [
+            471,
+            448,
+            419,
+            335
+          ],
+          "gross": -1334.364848
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 1867,
+          "hits": 898,
+          "wins": [
+            898,
+            863,
+            788,
+            663
+          ],
+          "gross": 14944.489471
+        },
+        {
+          "rule": "Failed break",
+          "count": 800,
+          "hits": 388,
+          "wins": [
+            388,
+            370,
+            347,
+            293
+          ],
+          "gross": 4039.116866
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 3937,
+          "hits": 1876,
+          "wins": [
+            1876,
+            1792,
+            1644,
+            1352
+          ],
+          "gross": 16403.125376
+        },
+        {
+          "rule": "Stretched move",
+          "count": 719,
+          "hits": 298,
+          "wins": [
+            298,
+            286,
+            262,
+            211
+          ],
+          "gross": -13165.141514
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 719,
+          "hits": 403,
+          "wins": [
+            403,
+            388,
+            369,
+            333
+          ],
+          "gross": 13165.141514
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 290,
+          "hits": 117,
+          "wins": [
+            117,
+            115,
+            111,
+            94
+          ],
+          "gross": 293.110145
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 1695,
+          "hits": 836,
+          "wins": [
+            836,
+            794,
+            728,
+            613
+          ],
+          "gross": 12422.090195
+        }
+      ]
+    },
+    {
+      "minutes": 60,
+      "results": [
+        {
+          "rule": "Momentum",
+          "count": 1102,
+          "hits": 581,
+          "wins": [
+            581,
+            568,
+            554,
+            522
+          ],
+          "gross": 24710.831365
+        },
+        {
+          "rule": "Breakout",
+          "count": 274,
+          "hits": 124,
+          "wins": [
+            124,
+            120,
+            118,
+            106
+          ],
+          "gross": -4671.274682
+        },
+        {
+          "rule": "Within 1 ATR",
+          "count": 468,
+          "hits": 241,
+          "wins": [
+            241,
+            235,
+            227,
+            209
+          ],
+          "gross": 9649.084138
+        },
+        {
+          "rule": "Failed break",
+          "count": 180,
+          "hits": 99,
+          "wins": [
+            99,
+            98,
+            93,
+            89
+          ],
+          "gross": -7607.347534
+        },
+        {
+          "rule": "Guarded momentum",
+          "count": 1029,
+          "hits": 539,
+          "wins": [
+            539,
+            527,
+            514,
+            481
+          ],
+          "gross": 20564.067808
+        },
+        {
+          "rule": "Stretched move",
+          "count": 180,
+          "hits": 92,
+          "wins": [
+            92,
+            90,
+            87,
+            84
+          ],
+          "gross": 3650.418578
+        },
+        {
+          "rule": "Pullback risk",
+          "count": 180,
+          "hits": 84,
+          "wins": [
+            84,
+            84,
+            82,
+            77
+          ],
+          "gross": -3650.418578
+        },
+        {
+          "rule": "Deep sweep",
+          "count": 53,
+          "hits": 24,
+          "wins": [
+            24,
+            24,
+            24,
+            23
+          ],
+          "gross": -6898.462196
+        },
+        {
+          "rule": "Timeframe alignment",
+          "count": 335,
+          "hits": 169,
+          "wins": [
+            169,
+            164,
+            163,
+            152
+          ],
+          "gross": 8188.199573
+        }
+      ]
+    }
+  ]
+}

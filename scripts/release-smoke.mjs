@@ -8,22 +8,25 @@ const pages = [
   "",
   "overview",
   "signal",
+  "scalp-radar",
+  "scalp-replay",
+  "risk-planner",
+  "market-rotation",
   "heatmap",
   "compare",
   "watchlist",
   "strategy-tester",
   "paper-trading",
   "journal",
+  "leaderboard",
   "derivatives",
-  "order-flow",
-  "whale-tracker",
-  "unusual-activity",
   "news",
   "calendar",
   "login",
   "signup",
+  "privacy",
 ];
-const personal = new Set(["watchlist", "strategy-tester", "paper-trading", "journal", "login", "signup"]);
+const personal = new Set(["watchlist", "strategy-tester", "paper-trading", "journal", "leaderboard", "login", "signup"]);
 async function check(path, expected = 200) {
   const response = await fetch(new URL(path, origin), {
     signal: AbortSignal.timeout(25000),
@@ -45,6 +48,13 @@ for (const slug of pages) {
   const path = "/" + slug;
   const response = await check(path);
   const page = await response.text();
+  assert.doesNotMatch(page, /href="\/(?:whale-tracker|order-flow|unusual-activity|signal-lab)(?:["?#])/);
+  if (!slug) {
+    assert.match(page,/href="\/scalp-radar"/);
+    assert.match(page,/aria-label="Play replay"/);
+    assert.ok(page.includes('href="#leaderboard"') && page.includes('id="leaderboard"'));
+    assert.match(page, /Example rankings/);
+  }
   assert.match(page, /<title>[^<]*Coinframe[^<]*<\/title>/i, path);
   assert.match(response.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
@@ -62,6 +72,9 @@ await check("/manifest.webmanifest");
 const invalidLimit = await check("/api/markets?kind=candles&limit=50000", 400);
 assert.equal(invalidLimit.headers.get("netlify-vary"), "query", "API cache must vary by query");
 await check("/api/markets?symbol=INVALID_PAIR", 400);
+await check("/api/markets?kind=trades&group=0",400);
+for(const path of ["/whale-tracker","/order-flow","/signal-lab","/unusual-activity"]) await check(path,404);
+await check("/api/markets/breadth?source=invalid",400);
 console.log(
   "All",
   pages.length,
@@ -75,6 +88,8 @@ if (process.argv.includes("--bench")) {
     "/overview",
     "/news",
     "/signal",
+    "/scalp-radar",
+    "/scalp-replay",
     "/heatmap",
     "/api/markets?kind=featured",
     "/api/markets?kind=tickers",

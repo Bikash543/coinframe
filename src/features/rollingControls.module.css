@@ -1,0 +1,31 @@
+.artwork[data-paused="true"] * {
+  animation-play-state: paused;
+}
+
+.toggle {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: 20px;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid #ffffff40;
+  border-radius: 50%;
+  color: white;
+  background: var(--night);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toggle {
+    display: grid;
+  }
+}
+
+.toggle:hover,
+.toggle:focus-visible {
+  color: #ffcc75;
+  border-color: currentColor;
+  outline-color: currentColor;
+}

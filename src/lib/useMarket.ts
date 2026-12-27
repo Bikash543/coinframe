@@ -1,13 +1,22 @@
 "use client";
 
+import { observePaperSymbols, preferTrade, publishPaperQuote } from "./paperPrices";
+import { createCurrentPrice, type CurrentPrice } from "./currentPrice";
+import { spotConnection, recentFeatured } from "./marketSocket";
+import { chartCache } from "./chartCache";
+import { mergeLiveCandle, readLiveCandle, reconcileLiveChart, type LiveCandle } from "./liveCandle";
+import { applyChartPrint, type Observed } from "./chartPrint";
 import { extendChart } from "./extendChart";
+import { bybitStream, spotBook, spotSnapshots, type MarketStatus } from "./spotFeed";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import {
   baseAsset,
   gateTrade,
   INTERVALS,
   isRow,
-  parseTicker,
+  sourceTicker,
+  validSpot,
+  type SpotSource,
   parseTrade,
   SYMBOLS,
   TRACKED,
@@ -17,15 +26,17 @@ import {
   type Trade,
 } from "./market";
 
-type Tracking = false | "core" | "selected";
-type Status = "connecting" | "live" | "delayed" | "offline";
-type Observed = { time: number; high: number; low: number };
+type Status = MarketStatus;
+
 type Feed = {
   ranges: Record<string, Observed>;
   status: Status;
+  online: boolean;
+  backupLive: boolean;
   marketLive: boolean;
-  trades: Trade[];
-  largeTrades: Trade[];
+  display: Ticker[];
+  displayed?: Ticker;
+  primaryRows: Ticker[];
   tickers: Ticker[];
   lagMs: number | null;
 };
@@ -33,9 +44,11 @@ type Feed = {
 const empty: Feed = {
   ranges: {},
   status: "connecting",
-  marketLive:false,
-  trades: [],
-  largeTrades: [],
+  online: true,
+  backupLive: false,
+  marketLive: false,
+  display: [],
+  primaryRows: [],
   tickers: [],
   lagMs: null,
 };
@@ -49,24 +62,11 @@ async function get<T>(query: string, signal: AbortSignal): Promise<T> {
   return res.json();
 }
 
-// Snapshots overlap the stream. Deduplicate using exchange IDs before applying
-// a per-pair cap so that busy pairs cannot displace all quieter markets.
-function merge(previous: Trade[], fresh: Trade[], count: number) {
-  const seen = new Set<string>();
-  const perPair = new Map<string, number>();
-  return fresh
-    .concat(previous)
-    .sort((a, b) => b.time - a.time)
-    .filter((trade) => {
-      const n = perPair.get(trade.symbol) ?? 0;
-      if (n >= count || seen.has(trade.id)) return false;
-      seen.add(trade.id);
-      perPair.set(trade.symbol, n + 1);
-      return true;
-    });
-}
-
-function subscribe(publish: (data: Feed) => void, selected: string) {
+export function subscribeToMarkets(
+  publish: (data: Feed) => void,
+  selected: string,
+  priceFeed: CurrentPrice,
+) {
   let selectedSymbol = selected;
   const stable = new Set(TRACKED);
   const gatePairs = SYMBOLS.filter((s) => venue(s) === "Gate").map((s) => s + "_USDT");
@@ -75,27 +75,66 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
   let lastGate = 0;
   let gateOpened = 0;
   let subscriptionId = 1;
-  function updatePair(s: string, on: boolean) {
-    if (stable.has(s)) return;
-    if (venue(s) === "Binance" && socket?.readyState === WebSocket.OPEN) {
-      socket.send(
-        JSON.stringify({
-          method: on ? "SUBSCRIBE" : "UNSUBSCRIBE",
-          params: [s.toLowerCase() + "usdt@aggTrade"],
-          id: ++subscriptionId,
-        }),
-      );
+  let paperSymbols = new Set<string>();
+  // Full trade streams are high-volume. Keep the selected pair, alerts and
+  // open paper tickets hot. Never subscribe to all 20 markets for raw trades.
+  let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastReconcile = 0;
+  let subscribed = new Set<string>();
+  let chart:
+    | { symbol: string; interval: number; stream: string; receive: (next: LiveCandle) => void }
+    | undefined;
+  let activeChart = "";
+  const wantedChart = () => (chart && chart.symbol === selectedSymbol ? chart.stream : "");
+  function desiredPairs() {
+    return new Set([selectedSymbol,...paperSymbols]);
+  }
+  function reconcile() {
+    clearTimeout(reconcileTimer);
+    reconcileTimer = undefined;
+    if (signal.aborted) return;
+    const wanted = desiredPairs();
+    const nextChart = wantedChart();
+    let sent = false;
+    for (const on of [true, false]) {
+      const pairs = on
+        ? [...wanted].filter((s) => !subscribed.has(s))
+        : [...subscribed].filter((s) => !wanted.has(s));
+      const params = pairs
+        .filter((s) => venue(s) === "Binance")
+        .map((s) => s.toLowerCase() + "usdt@aggTrade");
+      const extra = on ? nextChart : activeChart;
+      if (extra && nextChart !== activeChart) params.push(extra);
+      if (params.length && socket?.readyState === WebSocket.OPEN) {
+        sent = true;
+        socket.send(
+          JSON.stringify({ method: on ? "SUBSCRIBE" : "UNSUBSCRIBE", params, id: ++subscriptionId }),
+        );
+      }
+      const gate = pairs.filter((s) => venue(s) === "Gate");
+      if (gate.length && gateSocket?.readyState === WebSocket.OPEN) {
+        sent = true;
+        for (const s of gate) gateSubscription(s, on);
+      }
     }
-    if (venue(s) === "Gate" && gateSocket?.readyState === WebSocket.OPEN) {
-      gateSocket.send(
-        JSON.stringify({
-          time: Math.floor(Date.now() / 1000),
-          channel: "spot.trades",
-          event: on ? "subscribe" : "unsubscribe",
-          payload: [s + "_USDT"],
-        }),
-      );
-    }
+    subscribed = wanted;
+    activeChart = nextChart;
+    if (sent) lastReconcile = Date.now();
+  }
+  function queueReconcile() {
+    if (reconcileTimer !== undefined) return;
+    // Coalesce fast symbol changes into one add and one remove message.
+    reconcileTimer = setTimeout(reconcile, Math.max(0, lastReconcile + 650 - Date.now()));
+  }
+  function gateSubscription(s: string, on: boolean) {
+    gateSocket?.send(
+      JSON.stringify({
+        time: Math.floor(Date.now() / 1000),
+        channel: "spot.trades",
+        event: on ? "subscribe" : "unsubscribe",
+        payload: [s + "_USDT"],
+      }),
+    );
   }
   const controller = new AbortController();
   const { signal } = controller;
@@ -103,25 +142,33 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
   const recent = new Map<string, Trade>();
   const ranges: Record<string, Observed> = {};
   const lags: number[] = [];
+  const updated = new Set<string>();
   const started = Date.now();
   let clockOffset: number | null = null;
-  let lastSnapshot = 0;
+  const alternatives = spotBook();
+  let primaryRevision = 0,
+    lastPrimary = -1,
+    lastBoard = 0,
+    lastPublish = 0;
+  let lastBackup = -1;
+  const streamedAt = new Map<string, number>();
+  let gateFailures = 0;
   let lastMessage = 0;
   let lastMarket = 0;
   let connectedAt = 0;
   let failures = 0;
   let socket: WebSocket | null = null;
   let reconnect: ReturnType<typeof setTimeout>;
-  let tracking: Tracking = false;
-  let pending: Trade[] = [];
+  let connectDeadline: ReturnType<typeof setTimeout>;
   let data = empty;
   let changed = false;
 
   // Approximate the exchange clock using the midpoint of the fastest /time
   // round-trip. A local clock offset can otherwise look like network latency.
   async function syncTime() {
-    let fastest = 1200;
-    for (let i = 0; i < 4 && !signal.aborted; i++) {
+    if(document.hidden||navigator.onLine===false) return;
+    let fastest = 900;
+    for (let i = 0; i < 3 && !signal.aborted && !document.hidden; i++) {
       try {
         const start = Date.now();
         const response = await fetch("https://data-api.binance.vision/api/v3/time", {
@@ -141,25 +188,67 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
     }
   }
 
+  function recordLatency(at: number, event: unknown) {
+    if (typeof event !== "number" || !Number.isSafeInteger(event) || event <= 0) return;
+    lags.push(at - event);
+    if (lags.length > 31) lags.shift();
+  }
+
   const statsAt = new Map<string, number>();
-  function setTicker(quote: Ticker) {
-    const lastStats = statsAt.get(quote.symbol) ?? 0;
-    const trade = recent.get(quote.symbol);
-    if (lastStats > quote.asOf) return;
+  function setTicker(quote: Ticker, streamed = false) {
+    const source = venue(quote.symbol);
+    const now = Date.now();
+    if (
+      navigator.onLine === false ||
+      !validSpot(quote, source, now) ||
+      (streamed && now - quote.asOf > (source === "Binance" ? 9000 : 12000))
+    )
+      return false;
+    if ((statsAt.get(quote.symbol) ?? 0) > quote.asOf) return false;
     statsAt.set(quote.symbol, quote.asOf);
-    const newer = trade && trade.time > quote.asOf;
-    quotes.set(quote.symbol, newer ? { ...quote, price: trade.price, asOf: trade.time } : quote);
+    const trade = recent.get(quote.symbol);
+    const previous = quotes.get(quote.symbol);
+    // Keep the newest trade even if the slower 24h snapshot just arrived.
+    // Do not rewind the price clock to an older trade with the same price.
+    const newer = trade && trade.time >= (previous?.asOf ?? 0) && preferTrade(trade, quote);
+    if (!newer && previous && previous.asOf > quote.asOf) return false;
+    const next = newer
+      ? {
+          ...quote,
+          source,
+          statsAsOf: Math.min(quote.asOf, trade.time),
+          price: trade.price,
+          asOf: trade.time,
+        }
+      : quote.source === source
+        ? quote
+        : { ...quote, source };
+    if (streamed) streamedAt.set(quote.symbol, next.asOf);
+    quotes.set(quote.symbol, next);
+    updated.add(quote.symbol);
+    if (streamed) scheduleBoard();
+    if (quote.symbol === selectedSymbol) priceFeed.put(source, next, ranges);
+    if (
+      now - next.asOf < 30000 &&
+      !newer &&
+      (!previous || previous.asOf < next.asOf || previous.price !== next.price)
+    )
+      publishPaperQuote(next);
+    primaryRevision++;
     changed = true;
+    return true;
   }
 
   function addTrade(trade: Trade) {
-    // Only the activity and order-flow pages render a trade tape. Always process
-    // the quote and chart wicks below, including on paper trading and overview.
-    if (tracking === "core" ? stable.has(trade.symbol) : tracking === "selected" && trade.symbol === selectedSymbol)
-      pending.push(trade);
-    // A rapid wick can occur between two renders. Save the bounds until
-    // exchange candles refresh, including prices from overlapping backfills.
-    for (const minutes of INTERVALS.keys()) {
+    if (
+      navigator.onLine === false ||
+      !Number.isSafeInteger(trade.time) ||
+      trade.time > Date.now() + 5000
+    )
+      return;
+    // Only the chart needs intrabar wicks. Other watched markets still
+    // publish every fresh print for alerts and paper exits.
+    if (trade.symbol===selectedSymbol) for (const minutes of INTERVALS.keys()) {
       const key = trade.symbol + "-" + minutes;
       const time = Math.floor(trade.time / (minutes * 60000)) * minutes * 60;
       const prior = ranges[key];
@@ -172,104 +261,236 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
         };
       }
     }
+    if (Date.now() - trade.time > 12000) return;
     const latest = recent.get(trade.symbol);
-    if (latest && trade.time < latest.time) return;
+    if (latest) {
+      if (trade.time < latest.time || trade.id === latest.id) return;
+      // Exchanges can publish several trades in one millisecond. Compare
+      // their decimal sequences without rounding large Gate IDs to numbers.
+      if (trade.time === latest.time) {
+        const a = trade.id.slice(trade.symbol.length + 1);
+        const b = latest.id.slice(trade.symbol.length + 1);
+        if (a.length < b.length || (a.length === b.length && a < b)) return;
+      }
+    }
     recent.set(trade.symbol, trade);
     const ticker = quotes.get(trade.symbol);
-    if (ticker && ticker.asOf <= trade.time) {
-      quotes.set(trade.symbol, { ...ticker, price: trade.price, asOf: trade.time });
+    if (ticker && ticker.asOf > trade.time) return;
+    const print = { symbol: trade.symbol, price: trade.price, asOf: trade.time };
+    if (ticker) {
+      updated.add(trade.symbol);
+      scheduleBoard();
+      quotes.set(trade.symbol, { ...ticker, statsAsOf: ticker.statsAsOf ?? ticker.asOf, ...print });
+      primaryRevision++;
+      changed = true;
     }
+    streamedAt.set(trade.symbol, trade.time);
+    publishPaperQuote(print);
+    if (trade.symbol === selectedSymbol) priceFeed.put(venue(trade.symbol), print, ranges);
   }
 
-  // Publish market prints without waiting for the one-second ticker update.
-  // Coalesce quote changes into the next visual frame. Activity tables have a separate budget.
+  // Execution and the selected chart have already consumed the tick.
+  // Bound the rest of the dashboard's wait even on a single isolated print.
   let frame = 0;
-  let lastTape = 0;
-  function schedule() {
-    if (!frame && !signal.aborted && !document.hidden)
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        flush();
-      });
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  let boardTimer: ReturnType<typeof setTimeout> | undefined;
+  // Coalesce the 500-market list independently of the order engine. Schedule
+  // on arrival so an isolated unselected quote does not wait for a poll.
+  const boardInterval = 48;
+  function scheduleBoard() {
+    if (boardTimer !== undefined || signal.aborted || document.hidden) return;
+    const remaining = lastBoard + boardInterval - Date.now();
+    if (remaining <= 0) {
+      if (!frame) {
+        clearTimeout(trailing);
+        nextFrame();
+      }
+      return;
+    }
+    boardTimer = setTimeout(() => {
+      boardTimer = undefined;
+      if (!frame && !document.hidden && !signal.aborted) {
+        clearTimeout(trailing);
+        nextFrame();
+      }
+    }, remaining);
   }
-  function flush() {
+  function nextFrame() {
+    trailing = undefined;
+    if (frame || signal.aborted || document.hidden) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      flush();
+    });
+  }
+  function schedule() {
+    if (frame || signal.aborted || document.hidden) return;
+    const current = quotes.get(selectedSymbol);
+    const moved = current && (current.symbol !== data.displayed?.symbol || current.price !== data.displayed.price);
+    const due = lastPublish + 34 - Date.now();
+    if (due <= 0) {
+      clearTimeout(trailing);
+      nextFrame();
+    } else if (moved && trailing === undefined) {
+      trailing = setTimeout(nextFrame,due);
+    }
+  }
+  // Reuse the ordered array and slot map for sparse single-market changes.
+  // Never mutate an array or a ticker already handed to a React consumer.
+  const slots = new Map<string,number>();
+  function primarySnapshot(){
+    if (!updated.size) return data.tickers;
+    let next:Ticker[];
+    if (slots.size === quotes.size && updated.size <= 32) {
+      next = data.tickers.slice();
+      for(const symbol of updated) next[slots.get(symbol)!]=quotes.get(symbol)!;
+    } else {
+      next = SYMBOLS.map(symbol=>quotes.get(symbol)).filter(t=>t!==undefined);
+      slots.clear();
+      next.forEach((q,i)=>slots.set(q.symbol,i));
+    }
+    updated.clear();
+    return next;
+  }
+  function flush(boardNow = false) {
+    if (signal.aborted || document.hidden) return;
     const now = Date.now();
-    const streamFresh = now - lastMessage < 10000 && socket?.readyState === WebSocket.OPEN;
-    const gateFresh = now - lastGate < 12000 && gateSocket?.readyState === WebSocket.OPEN;
-    const primaryFresh = venue(selectedSymbol) === "Gate" ? gateFresh : streamFresh;
-    const status: Status =
-      primaryFresh && now - (quotes.get(selectedSymbol)?.asOf ?? 0) < 20000
+    const online = navigator.onLine !== false;
+    const streamFresh = online && now - lastMessage < 7500 && socket?.readyState === WebSocket.OPEN;
+    const gateFresh = online && now - lastGate < 10000 && gateSocket?.readyState === WebSocket.OPEN;
+    const home = venue(selectedSymbol);
+    const current = quotes.get(selectedSymbol);
+    const displayed = alternatives.choose(selectedSymbol, current, now);
+    const backupLive =
+      !!displayed && displayed.source !== home && online && alternatives.streaming(displayed, now);
+    const hasStream =
+      (home === "Gate" ? gateFresh : streamFresh) && now - (streamedAt.get(selectedSymbol) ?? 0) < 15000;
+    const status: Status = !online
+      ? "offline"
+      : hasStream && current && now - current.asOf < 15000
         ? "live"
-        : quotes.size &&
-            now - Math.max(venue(selectedSymbol) === "Gate" ? lastGate : lastMessage, lastSnapshot) <
-              30000
+        : current && now - current.asOf < 30000
           ? "delayed"
-          : now - started < 12000
+          : now - started < 9000
             ? "connecting"
             : "offline";
-    const updateTape = pending.length > 0 && now - lastTape >= 140;
-    const marketLive=streamFresh && now-lastMarket < 10000;
-    if (!changed && !updateTape && status === data.status && marketLive===data.marketLive) return;
+    const marketLive = streamFresh && now - lastMarket < 7500;
+    // Avoid sorting 500 markets on every trade. An incoming REST batch or the
+    // first price for this market bypasses the normal table refresh budget.
+    const newBoard =
+      boardNow || !lastBoard || now - lastBoard >= boardInterval || (!data.displayed && !!displayed);
+    const boardDirty = lastPrimary !== primaryRevision || lastBackup !== alternatives.sequence();
+    const ageOut = now - lastBoard >= 1000;
+    if (
+      online === data.online &&
+      backupLive === data.backupLive &&
+      !changed &&
+      status === data.status &&
+      marketLive === data.marketLive &&
+      displayed === data.displayed &&
+      !(newBoard && boardDirty) &&
+      !ageOut
+    )
+      return;
     const sorted = lags.slice().sort((a, b) => a - b);
     const estimate = Math.round(sorted[Math.floor(sorted.length / 2)] + (clockOffset ?? 0));
-    const large = updateTape && tracking === "core" ? pending.filter((item) => item.price * item.qty >= 10000) : [];
+    const tickers = primarySnapshot();
+    let display = data.display;
+    let primaryRows = data.primaryRows;
+    if (newBoard && (boardDirty || ageOut || boardNow)) {
+      const next = SYMBOLS.map((symbol) => alternatives.choose(symbol, quotes.get(symbol), now)).filter(
+        (t) => t !== undefined,
+      );
+      if (display.length !== next.length || next.some((q, i) => q !== display[i])) display = next;
+      if (lastPrimary !== primaryRevision) primaryRows = tickers;
+      lastPrimary = primaryRevision;
+      lastBackup = alternatives.sequence();
+      lastBoard = now;
+      clearTimeout(boardTimer);
+      boardTimer = undefined;
+    }
+    if (
+      online === data.online &&
+      backupLive === data.backupLive &&
+      !changed &&
+      status === data.status &&
+      marketLive === data.marketLive &&
+      displayed === data.displayed &&
+      display === data.display &&
+      primaryRows === data.primaryRows
+    )
+      return;
     data = {
       status,
+      online,
+      backupLive,
       marketLive,
-      ranges: { ...ranges },
+      display,
+      displayed,
+      primaryRows,
+      ranges: changed ? { ...ranges } : data.ranges,
       lagMs:
-        venue(selectedSymbol) === "Binance" &&
-        streamFresh &&
-        sorted.length >= 5 &&
-        clockOffset !== null &&
-        estimate >= 0
+        home === "Binance" && hasStream && sorted.length >= 3 && clockOffset !== null && estimate >= 0
           ? estimate
           : null,
-      tickers: SYMBOLS.map((symbol) => quotes.get(symbol)).filter((t) => t !== undefined),
-      trades: updateTape ? merge(data.trades, pending, 300) : data.trades,
-      largeTrades: large.length ? merge(data.largeTrades, large, 100) : data.largeTrades,
+      tickers,
     };
-    if (updateTape) {
-      pending = [];
-      lastTape = now;
-    }
     changed = false;
+    lastPublish = now;
     publish(data);
   }
 
   function retry() {
     if (signal.aborted) return;
+    clearTimeout(connectDeadline);
     clearTimeout(reconnect);
+    if (navigator.onLine === false) return;
     reconnect = setTimeout(
       connect,
-      Math.min(30000, 1500 * 2 ** Math.min(failures++, 5)) + Math.random() * 500,
+      Math.min(30000, 350 * 2 ** Math.min(failures++, 7)) + Math.random() * 250,
     );
   }
 
   function connect() {
-    if (signal.aborted) return;
+    if (signal.aborted || socket || navigator.onLine === false) return;
     connectedAt = Date.now();
     lastMessage = 0;
     lastMarket = 0;
     lags.length = 0;
     let ws: WebSocket;
     try {
-      ws = new WebSocket("wss://data-stream.binance.vision:443/ws");
+      ws = spotConnection(failures);
     } catch {
       retry();
       return;
     }
     socket = ws;
-    ws.onopen = () => {
-      const params = TRACKED.flatMap((symbol) => {
-        const pair = symbol.toLowerCase() + "usdt";
-        return [pair + "@ticker", pair + "@aggTrade"];
-      });
+    clearTimeout(connectDeadline);
+    // Some networks leave a handshake pending for many seconds without
+    // reporting an error. Bound that wait independently of ticker freshness.
+    connectDeadline = setTimeout(() => {
+      if (signal.aborted || socket !== ws || ws.readyState === WebSocket.OPEN) return;
+      socket = null;
+      ws.close();
+      retry();
+    }, 4200);
+    const attach = () => {
+      if (socket !== ws || signal.aborted || ws.readyState !== WebSocket.OPEN) return;
+      clearTimeout(connectDeadline);
+      const params = TRACKED.map((symbol) => symbol.toLowerCase() + "usdt@ticker");
       params.push("!miniTicker@arr");
-      if (!stable.has(selectedSymbol) && venue(selectedSymbol) === "Binance")
-        params.push(selectedSymbol.toLowerCase() + "usdt@aggTrade");
+      activeChart = wantedChart();
+      if (activeChart) params.push(activeChart);
+      const wanted = desiredPairs();
+      for (const symbol of wanted)
+        if (venue(symbol) === "Binance") params.push(symbol.toLowerCase() + "usdt@aggTrade");
+      // Only replace this venue's subscriptions. Its peer may still be pending.
+      subscribed = new Set([...subscribed].filter((s) => venue(s) === "Gate"));
+      for (const symbol of wanted) if (venue(symbol) === "Binance") subscribed.add(symbol);
       ws.send(JSON.stringify({ method: "SUBSCRIBE", params, id: 1 }));
     };
+    if (ws.readyState === WebSocket.OPEN) attach();
+    else ws.onopen = attach;
     ws.onmessage = (event) => {
       if (signal.aborted || socket !== ws) return;
       const receipt = Date.now();
@@ -280,34 +501,56 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
         return;
       }
       if (Array.isArray(msg)) {
+        let fresh = false;
         for (const item of msg) {
           if (!isRow(item) || item.e !== "24hrMiniTicker") continue;
-          const ticker = parseTicker(item);
-          if (ticker && venue(ticker.symbol) === "Binance" && !stable.has(ticker.symbol))
-            setTicker(ticker);
+          const ticker = sourceTicker("Binance", item, receipt);
+          if (!ticker || stable.has(ticker.symbol) || !setTicker(ticker, true)) continue;
+          if (receipt - ticker.asOf < 9000) fresh = true;
+          if (ticker.symbol === selectedSymbol) {
+            recordLatency(receipt, item.E);
+            schedule();
+          }
         }
-        if (msg.some(item=>isRow(item) && item.e==="24hrMiniTicker")) lastMarket=receipt;
-        lastMessage = receipt;
+        if (fresh) {
+          lastMarket = lastMessage = receipt;
+          failures = 0;
+        }
         return;
       }
       if (!isRow(msg)) return;
+      if (msg.e === "kline") {
+        if (
+          chart &&
+          !document.hidden &&
+          navigator.onLine !== false &&
+          chart.symbol === selectedSymbol &&
+          chart.stream === activeChart
+        ) {
+          const packet = readLiveCandle(msg, selectedSymbol, chart.interval, receipt);
+          if (packet) chart.receive(packet);
+        }
+        return;
+      }
       if (msg.e === "24hrTicker") {
-        const ticker = parseTicker(msg);
-        if (ticker) setTicker(ticker);
+        const ticker = sourceTicker("Binance", msg, receipt);
+        if (!ticker || !setTicker(ticker, true) || receipt - ticker.asOf > 9000) return;
       } else if (msg.e === "aggTrade") {
         const trade = parseTrade(baseAsset(msg.s), msg);
-        if (trade) addTrade(trade);
+        if (
+          !trade ||
+          venue(trade.symbol) !== "Binance" ||
+          receipt - trade.time > 9000 ||
+          trade.time > receipt + 5000
+        )
+          return;
+        addTrade(trade);
       } else {
         if (msg.code !== undefined) ws.close();
         return;
       }
-      const lag = receipt - Number(msg.E);
-      if (Number.isFinite(lag)) {
-        lags.push(lag);
-        if (lags.length > 31) lags.shift();
-      }
+      if (msg.s === selectedSymbol + "USDT") recordLatency(receipt, msg.E);
       lastMessage = receipt;
-      changed = true;
       if (msg.s === selectedSymbol + "USDT") schedule();
       failures = 0;
     };
@@ -320,7 +563,7 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
   }
 
   function openGate() {
-    if (signal.aborted || !gatePairs.length) return;
+    if (signal.aborted || gateSocket || navigator.onLine === false || !gatePairs.length) return;
     gateOpened = Date.now();
     lastGate = 0;
     let ws: WebSocket;
@@ -332,6 +575,7 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
     }
     gateSocket = ws;
     ws.onopen = () => {
+      if (gateSocket !== ws || signal.aborted) return;
       for (let i = 0; i < gatePairs.length; i += 25)
         ws.send(
           JSON.stringify({
@@ -341,7 +585,12 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
             payload: gatePairs.slice(i, i + 25),
           }),
         );
-      if (venue(selectedSymbol) === "Gate") updatePair(selectedSymbol, true);
+      subscribed = new Set([...subscribed].filter((s) => venue(s) === "Binance"));
+      for (const symbol of desiredPairs())
+        if (venue(symbol) === "Gate") {
+          gateSubscription(symbol, true);
+          subscribed.add(symbol);
+        }
     };
     ws.onmessage = (e) => {
       if (signal.aborted || gateSocket !== ws) return;
@@ -358,29 +607,14 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
       const time = Number(msg.time_ms ?? Number(msg.time) * 1000);
       if (!Number.isFinite(time)) return;
       if (msg.channel === "spot.tickers") {
-        const quote = {
-          symbol: s,
-          price: Number(r.last),
-          volume: Number(r.quote_volume),
-          change: Number(r.change_percentage),
-          high: Number(r.high_24h),
-          low: Number(r.low_24h),
-          asOf: time,
-        };
-        if (
-          [quote.price, quote.low, quote.high, quote.volume, quote.change].every(Number.isFinite) &&
-          quote.price > 0 &&
-          quote.low > 0 &&
-          quote.high >= quote.low &&
-          quote.volume >= 0
-        )
-          setTicker(quote);
-      } else if (msg.channel === "spot.trades" && s === selectedSymbol) {
+        const quote = sourceTicker("Gate", r, time);
+        if (!quote || !setTicker(quote, true) || Date.now() - time > 12000) return;
+      } else if (msg.channel === "spot.trades" && (s === selectedSymbol || paperSymbols.has(s))) {
         const trade = gateTrade(s, r);
-        if (!trade) return;
+        if (!trade || Date.now() - trade.time > 12000 || trade.time > Date.now() + 5000) return;
         addTrade(trade);
-        changed = true;
-      }
+      } else return;
+      gateFailures = 0;
       lastGate = Date.now();
       if (s === selectedSymbol) schedule();
     };
@@ -388,128 +622,173 @@ function subscribe(publish: (data: Feed) => void, selected: string) {
     ws.onclose = () => {
       if (ws === gateSocket && !signal.aborted) {
         gateSocket = null;
-        gateRetry = setTimeout(openGate, 5000);
+        gateRetry = setTimeout(
+          openGate,
+          Math.min(30000, 750 * 2 ** Math.min(gateFailures++, 6)) + Math.random() * 350,
+        );
       }
     };
   }
 
-  let fetching = false;
-  async function snapshot() {
-    if (fetching || signal.aborted) return;
-    fetching = true;
-    try {
-      const { tickers } = await get<{ tickers: Ticker[] }>("kind=tickers", signal);
-      if (signal.aborted) return;
-      for (const ticker of tickers) setTicker(ticker);
-      lastSnapshot = Date.now();
-      flush();
-    } catch {
-      /* The socket can still supply tickers. */
-    } finally {
-      fetching = false;
+  const snapshots = spotSnapshots((source, rows) => {
+    for (const row of rows) {
+      if (source === venue(row.symbol)) setTicker(row);
+      else if (alternatives.put(source, row, Date.now()) && row.symbol === selectedSymbol)
+        priceFeed.put(source, row);
     }
-  }
-
-  const busy = new Set<number | string>();
-  async function seed(group: number | string) {
-    if (busy.has(group) || signal.aborted) return;
-    busy.add(group);
-    try {
-      const query = typeof group === "string" ? "symbol=" + encodeURIComponent(group) : "group=" + group;
-      const { trades } = await get<{ trades: Trade[] }>("kind=trades&" + query, signal);
-      if (signal.aborted || (typeof group === "string" && group !== selectedSymbol)) return;
-      for (const trade of trades.reverse()) addTrade(trade);
-      changed = true;
-    } catch {
-      /* A group of fills must not block the rest of the market. */
-    } finally {
-      busy.delete(group);
-    }
-  }
-
-  connect();
-  openGate();
-  void syncTime();
-  const calibration = setInterval(syncTime, 300000);
-  void snapshot();
-  const groups: ReturnType<typeof setTimeout>[] = [];
-  function monitor(enabled: Tracking) {
-    if (enabled === tracking) return;
-    pending = [];
-    // Release up to 6,000 cached fills when leaving a tape view.
-    if (data.trades.length || data.largeTrades.length) {
-      data = { ...data, trades: [], largeTrades: [] };
-      changed = true;
+    flush(true);
+  }, signal);
+  const bybit = bybitStream((row) => {
+    if (!alternatives.put("Bybit", row, Date.now(), true)) return;
+    scheduleBoard();
+    if (row.symbol === selectedSymbol) {
+      priceFeed.put("Bybit", row);
       schedule();
     }
-    if (enabled === "core") {
-      // Fetch history only when an activity page actually needs it.
-      [0, 1, 2, 3].forEach((group) => groups.push(setTimeout(() => void seed(group), group * 350)));
-    }
-    if (enabled !== "core") groups.splice(0).forEach(clearTimeout);
-    tracking = enabled;
-    if (enabled === "selected") void seed(selectedSymbol);
+  });
+  const bybitPairs = SYMBOLS.filter((s) => venue(s) === "Gate");
+  function refreshBackups(now: number, urgent = false) {
+    if (navigator.onLine === false || signal.aborted || (document.hidden && !paperSymbols.size)) return;
+    const binanceUp = now - lastMessage < 6500 && socket?.readyState === WebSocket.OPEN;
+    const gateUp = now - lastGate < 8500 && gateSocket?.readyState === WebSocket.OPEN;
+    const quiet = now - (quotes.get(selectedSymbol)?.asOf ?? 0) > 10000;
+    const standby = !binanceUp && now - started > 1800;
+    bybit.update(
+      document.hidden
+        ? []
+        : [...bybitPairs, ...(standby ? TRACKED : []), ...(quiet ? [selectedSymbol] : [])],
+      now,
+    );
+    snapshots.update(
+      now,
+      binanceUp && !(quiet && venue(selectedSymbol) === "Binance"),
+      gateUp && !(quiet && venue(selectedSymbol) === "Gate"),
+      bybit.fresh(now),
+      selectedSymbol,
+      urgent,
+    );
   }
+
+  const stopWatching = observePaperSymbols((symbols) => {
+    paperSymbols = new Set([...symbols].filter((s) => SYMBOLS.includes(s)));
+    queueReconcile();
+  });
+  function start() {
+    if (signal.aborted || navigator.onLine === false) return;
+    // Reuse only a very recent public landing quote in the selected price
+    // display. Paper orders, alerts and live status require a new message.
+    const landing = recentFeatured(selectedSymbol, Date.now());
+    if (landing && validSpot(landing, "Binance", Date.now())) priceFeed.put("Binance", landing);
+    connect();
+    openGate();
+    snapshots.start();
+    // Bring the eligible Bybit markets online alongside their first snapshot.
+    // A stalled primary handshake should not cost another polling cycle.
+    if (!document.hidden) bybit.update([...bybitPairs, selectedSymbol], Date.now());
+  }
+  start();
+  // Clock calibration is ancillary and never delays quote or history requests.
+  const wakeClock = setTimeout(syncTime, 1200);
+  const calibration = setInterval(() => {
+    if (!document.hidden && navigator.onLine !== false) void syncTime();
+  }, 300000);
+  // Status changes and stale quotes still age out when the market is quiet.
   const batch = setInterval(flush, 150);
-  let group = 0;
   const backup = setInterval(() => {
     const now = Date.now();
-    if (socket && now - (lastMessage || connectedAt) > 15000) {
-      socket.close();
+    if (navigator.onLine === false) return;
+    if (socket && now - (lastMessage || connectedAt) > 7500) {
+      const stale = socket;
       socket = null;
+      stale.close();
       retry();
     }
-    if (gateSocket && now - (lastGate || gateOpened) > 18000) gateSocket.close();
-    const quiet = now - (quotes.get(selectedSymbol)?.asOf ?? 0) > 12000;
-    if ((quiet || (gatePairs.length && now - lastGate > 10000)) && now - lastSnapshot > 12000)
-      void snapshot();
-    if (
-      tracking === "selected" &&
-      now - (venue(selectedSymbol) === "Gate" ? lastGate : lastMessage) > 5000
-    )
-      void seed(selectedSymbol);
-    if (!socket || now - lastMessage > 5000) {
-      if (now - lastSnapshot >= 9000) void snapshot();
-      if (tracking === "core") void seed(group++ % 4);
-    } else if (
-      now - lastSnapshot > 60000 ||
-      (quotes.size < SYMBOLS.length && now - lastSnapshot > 12000)
-    ) {
-      void snapshot();
-    }
-  }, 5000);
+    if (gateSocket && now - (lastGate || gateOpened) > 12000) gateSocket.close();
+    refreshBackups(now);
+  }, 1500);
   function resume() {
-    if (document.visibilityState === "visible") {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      flush();
-      if (Date.now() - lastMessage > 5000) void snapshot();
+    if (signal.aborted) return;
+    if (document.hidden) {
+      bybit.close();
+      // If paper positions or alerts are active, recover their feed even
+      // while the tab is in the background. Always handle going offline.
+      if (navigator.onLine !== false && !paperSymbols.size) return;
     }
+    clearTimeout(trailing);
+    clearTimeout(boardTimer);
+    boardTimer = undefined;
+    trailing = undefined;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    if (navigator.onLine === false) {
+      priceFeed.reset();
+      bybit.close();
+      socket?.close();
+      gateSocket?.close();
+      socket = gateSocket = null;
+      lastMessage = lastGate = lastMarket = 0;
+      clearTimeout(connectDeadline);
+      clearTimeout(reconnect);
+      clearTimeout(gateRetry);
+      flush(true);
+      return;
+    }
+    if (!socket) connect();
+    if (!gateSocket) openGate();
+    flush(true);
+    refreshBackups(Date.now(), true);
   }
   document.addEventListener("visibilitychange", resume);
+  window.addEventListener("online", resume);
+  window.addEventListener("offline", resume);
   return {
-    monitor,
+    watchChart(symbol: string, interval: number, receive: (next: LiveCandle) => void) {
+      if (!INTERVALS.has(interval) || venue(symbol) !== "Binance") return;
+      const focus = {
+        symbol,
+        interval,
+        receive,
+        stream: symbol.toLowerCase() + "usdt@kline_" + INTERVALS.get(interval),
+      };
+      chart = focus;
+      queueReconcile();
+      return () => {
+        if (focus !== chart) return;
+        chart = undefined;
+        if (!signal.aborted) queueReconcile();
+      };
+    },
     select(next: string) {
       if (next === selectedSymbol) return;
-      updatePair(selectedSymbol, false);
+      priceFeed.reset();
       selectedSymbol = next;
-      if (tracking === "selected") {
-        pending = [];
-        data = { ...data, trades: [], largeTrades: [] };
-      }
-      updatePair(next, true);
-      if (tracking === "selected") void seed(next);
+      queueReconcile();
+      lags.length = 0;
       changed = true;
-      schedule();
+      // A selection is user input. Show any available quote this frame.
+      if (!frame && !document.hidden)
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          flush();
+        });
     },
     stop() {
+      priceFeed.reset();
+      stopWatching();
+      clearTimeout(reconcileTimer);
+      clearTimeout(trailing);
+      clearTimeout(connectDeadline);
       controller.abort();
+      clearTimeout(wakeClock);
+      bybit.close();
+      window.removeEventListener("online", resume);
+      window.removeEventListener("offline", resume);
       gateSocket?.close();
       clearTimeout(gateRetry);
       socket?.close();
-      groups.forEach(clearTimeout);
       clearTimeout(reconnect);
       cancelAnimationFrame(frame);
+      clearTimeout(boardTimer);
       clearInterval(batch);
       clearInterval(calibration);
       clearInterval(backup);
@@ -522,73 +801,145 @@ export function useMarket(
   symbol: string,
   interval: number,
   needsChart = true,
-  trackTrades: Tracking = false,
+  allowAlternateChart = false,
+  visiblePrices = true,
 ) {
+  const [watching,setWatching]=useState(false);
+  useEffect(()=>observePaperSymbols((pairs)=>setWatching(pairs.size>0)),[]);
+  const [visible,setVisible]=useState(true);
+  useEffect(()=>{
+    const sync=()=>setVisible(!document.hidden);
+    document.addEventListener("visibilitychange",sync);
+    queueMicrotask(sync);
+    return ()=>document.removeEventListener("visibilitychange",sync);
+  },[]);
+  // A hidden tab must keep every primary trade for an order or alert.
+  const active=(visiblePrices&&visible)||watching;
   const [feed, setFeed] = useState<Feed>(empty);
+  const [priceFeed] = useState(createCurrentPrice);
   const [attempt, setAttempt] = useState(0);
   const [history, setHistory] = useState<{ key: string; rows: Candle[] }>();
   const retry = useCallback(() => {
     setFeed(empty);
     setAttempt((n) => n + 1);
   }, []);
-  const key = symbol + "-" + interval + "-" + attempt;
+  const displayed =
+    feed.displayed?.symbol === symbol ? feed.displayed : feed.display.find((t) => t.symbol === symbol);
+  const chartSource = allowAlternateChart && displayed?.source ? displayed.source : venue(symbol);
+  const key = chartSource + "-" + symbol + "-" + interval + "-" + attempt;
 
-  const stream = useRef<ReturnType<typeof subscribe> | null>(null);
+  const stream = useRef<ReturnType<typeof subscribeToMarkets> | null>(null);
   const selectedRef = useRef(symbol);
-  const trackRef = useRef(trackTrades);
-  useEffect(() => {
-    trackRef.current = trackTrades;
-    stream.current?.monitor(trackTrades);
-  }, [trackTrades]);
   useEffect(() => {
     selectedRef.current = symbol;
     stream.current?.select(symbol);
   }, [symbol]);
   useEffect(() => {
-    const start = setTimeout(() => {
-      stream.current = subscribe(setFeed, selectedRef.current);
-      stream.current.monitor(trackRef.current);
-    }, 0);
+    let disposed = false;
+    queueMicrotask(() => {
+      if (disposed) return;
+      if(!active){setFeed(empty);return;}
+      stream.current = subscribeToMarkets(setFeed, selectedRef.current, priceFeed);
+    });
     return () => {
-      clearTimeout(start);
+      disposed = true;
       stream.current?.stop();
       stream.current = null;
     };
-  }, [attempt]);
+  }, [attempt, priceFeed, active]);
 
   useEffect(() => {
-    if (!needsChart) return;
+    if (!needsChart || !active) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
-    let current: Candle[] = [];
+    let current = chartCache.get(chartSource, symbol, interval, Date.now()) ?? [];
+    let detach: (() => void) | undefined;
+    let lastPacket: LiveCandle | undefined;
+    let lastClose: LiveCandle | undefined;
+    let lastRest = 0;
     let busy = false;
-    const query = "kind=candles&symbol=" + encodeURIComponent(symbol) + "&interval=" + interval;
+    function receive(packet: LiveCandle) {
+      if (
+        signal.aborted ||
+        (lastPacket &&
+          (packet.bar.time < lastPacket.bar.time ||
+            packet.stamp < lastPacket.stamp ||
+            (packet.bar.time === lastPacket.bar.time && lastPacket.bar.closed)))
+      )
+        return;
+      if (packet.bar.closed) lastClose = packet;
+      lastPacket = packet;
+      const updated = mergeLiveCandle(current, packet.bar, interval);
+      if (updated !== current) {
+        chartCache.revise(chartSource, symbol, interval, current, updated);
+        current = updated;
+        setHistory({ key, rows: updated });
+      }
+    }
+    const query =
+      "kind=candles&symbol=" +
+      encodeURIComponent(symbol) +
+      "&interval=" +
+      interval +
+      (chartSource === venue(symbol) ? "" : "&source=" + chartSource);
 
-    async function loadCandles(suffix = "") {
-      const data = await get<{ symbol: string; interval: number; candles: Candle[] }>(
-        query + suffix,
-        signal,
-      );
-      if (data.symbol !== symbol || data.interval !== interval || !Array.isArray(data.candles)) {
+    async function loadCandles(request: AbortSignal, suffix = "") {
+      const data = await get<{
+        symbol: string;
+        interval: number;
+        candles: Candle[];
+        source?: SpotSource;
+      }>(query + suffix, request);
+      if (
+        data.symbol !== symbol ||
+        data.interval !== interval ||
+        (data.source ?? venue(symbol)) !== chartSource ||
+        !Array.isArray(data.candles) ||
+        !data.candles.length
+      ) {
         throw new Error("Unexpected chart response");
       }
       return data.candles;
     }
 
     async function refresh() {
-      if (busy || signal.aborted || document.hidden) return;
+      if (busy || signal.aborted || document.hidden || navigator.onLine === false) return;
       busy = true;
       clearTimeout(timer);
       try {
-        let rows: Candle[] | null = null;
-        if (current.length >= 6) {
-          rows = extendChart(current, await loadCandles("&limit=4"), interval);
-        }
-        rows ??= await loadCandles();
+        const now = Date.now();
+        // A healthy live book of candles only needs periodic reconciliation.
+        // Never skip the refresh at a bar boundary or after a missed close.
+        if (
+          lastPacket &&
+          now - lastPacket.stamp < 6000 &&
+          now - lastRest < 60000 &&
+          current.at(-1)?.time === lastPacket.bar.time &&
+          current.at(-1)?.closed === false &&
+          current.at(-1)?.open === lastPacket.bar.open &&
+          current.at(-2)?.closed === true &&
+          Math.floor(now / (interval * 60000)) * interval * 60 === lastPacket.bar.time &&
+          lastRest >= lastPacket.bar.time * 1000
+        )
+          return;
+        if (current.length && chartCache.recent(chartSource, symbol, interval, now)) return;
+        const rows = await chartCache.load(chartSource, symbol, interval, signal, async (request) => {
+          if (current.length >= 6) {
+            const tail = await loadCandles(request, "&limit=4");
+            const extended = extendChart(current, tail, interval);
+            if (extended) return extended;
+          }
+          return loadCandles(request);
+        });
         if (!signal.aborted) {
-          current = rows;
-          setHistory({ key, rows });
+          lastRest = now;
+          current =
+            chartSource === "Binance"
+              ? reconcileLiveChart(rows, current, interval, lastPacket, lastClose)
+              : rows;
+          if (rows !== current) chartCache.revise(chartSource, symbol, interval, rows, current);
+          setHistory({ key, rows: current });
         }
       } catch {
         if (!signal.aborted) setHistory((old) => (old?.key === key ? old : { key, rows: [] }));
@@ -600,35 +951,54 @@ export function useMarket(
         }
       }
     }
-    timer = setTimeout(refresh, 0);
+    if (current.length)
+      queueMicrotask(() => {
+        if (!signal.aborted) setHistory({ key, rows: current });
+      });
+    // A microtask skips the throwaway StrictMode setup without delaying a frame.
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      if (chartSource === "Binance") detach = stream.current?.watchChart(symbol, interval, receive);
+      void refresh();
+    });
     document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
     return () => {
       controller.abort();
+      detach?.();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
     };
-  }, [symbol, interval, key, needsChart]);
+  }, [symbol, interval, key, needsChart, chartSource, active]);
 
   const rows = history?.key === key ? history.rows : emptyCandles;
-  const quote = feed.tickers.find((t) => t.symbol === symbol);
+  const quote =
+    allowAlternateChart && displayed ? displayed : feed.tickers.find((t) => t.symbol === symbol);
   const price = quote?.price;
   const asOf = quote?.asOf;
-  const observed = feed.ranges[symbol + "-" + interval];
-  const candles = useMemo(() => {
-    const last = rows.at(-1);
-    if (!last || !price || !asOf) return rows;
-    const start = Math.floor(asOf / (interval * 60000)) * interval * 60;
-    if (last.closed === true || start !== last.time) return rows;
-    // Only adjust the developing candle. Its exchange OHLCV is reconciled
-    // every 20 seconds. Closed bars used for backtesting remain untouched.
-    const range = observed?.time === start ? observed : last;
-    const high = Math.max(range.high, last.high, price);
-    const low = Math.min(range.low, last.low, price);
-    if (last.close === price && high === last.high && low === last.low) return rows;
-    const active = { ...last, close: price, high, low };
-    return [...rows.slice(0, -1), active];
-  }, [rows, interval, price, asOf, observed]);
+  const observed = chartSource !== venue(symbol) ? undefined : feed.ranges[symbol + "-" + interval];
+  const candles = useMemo(
+    () => applyChartPrint(rows, interval, price, asOf, observed),
+    [rows, interval, price, asOf, observed],
+  );
 
-  const { tickers, trades, largeTrades, status, marketLive, lagMs } = feed;
-  return { tickers, trades, largeTrades, status, marketLive, lagMs, candles, loading: history?.key !== key, retry };
+  const { tickers, status, marketLive, lagMs } = feed;
+  return {
+    active,
+    priceFeed,
+    tickers,
+    status,
+    online: feed.online,
+    backupLive: feed.backupLive,
+    marketLive,
+    lagMs,
+    candles,
+    display: feed.display,
+    primaryRows: feed.primaryRows,
+    displayed,
+    chartSource,
+    loading: history?.key !== key,
+    retry,
+  };
 }

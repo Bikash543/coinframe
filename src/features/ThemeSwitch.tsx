@@ -5,12 +5,12 @@ import { useSyncExternalStore } from "react";
 
 const key = "coinframe.theme";
 const isDark = () => document.documentElement.dataset.theme === "dark";
-const serverDefault = () => false;
+const serverDefault = () => true;
 
 function watchTheme(listener: () => void) {
   function sync(event: StorageEvent) {
     if (event.key === key || event.key === null)
-      document.documentElement.dataset.theme = event.newValue === "dark" ? "dark" : "light";
+      document.documentElement.dataset.theme = event.newValue === "light" ? "light" : "dark";
   }
   const observer = new MutationObserver(listener);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });

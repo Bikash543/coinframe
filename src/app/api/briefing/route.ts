@@ -1,7 +1,8 @@
-import { getBriefing, getNews } from "@/lib/briefing";
+import { getBriefing, getCalendar, getNews } from "@/lib/briefing";
 
 export async function GET(request: Request) {
-  if (new URL(request.url).searchParams.get("news") === "1") {
+  const params = new URL(request.url).searchParams;
+  if (params.get("news") === "1") {
     return Response.json(
       { news: await getNews() },
       {
@@ -9,7 +10,9 @@ export async function GET(request: Request) {
       },
     );
   }
-  const briefing = await getBriefing();
+  const briefing = params.get("calendar") === "1"
+    ? { news: [], events: await getCalendar() }
+    : await getBriefing();
   return Response.json(briefing, {
     headers: { "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=60" },
   });

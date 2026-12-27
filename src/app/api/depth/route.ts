@@ -1,3 +1,4 @@
+import { exchangeGet } from "../../../lib/exchangeHttp.mjs";
 import { SYMBOLS, venue } from "@/lib/market";
 import { depthSnapshot, type DepthBook } from "@/lib/depth";
 
@@ -15,12 +16,15 @@ async function snapshot(symbol: string) {
       : "https://api.gateio.ws/api/v4/spot/order_book?currency_pair=" +
         symbol +
         "_USDT&limit=20&with_id=true";
-  const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(5500) });
+  const response = await exchangeGet(url, 5500);
   if (response.status === 429 || response.status === 418) {
     const wait = Number(response.headers.get("Retry-After")) || 60;
     cooldown[source] = Date.now() + Math.max(5, wait) * 1000;
   }
-  if (!response.ok) throw Error("Exchange unavailable");
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw Error("Exchange unavailable");
+  }
   const data: unknown = await response.json();
   const now = Date.now();
   const asOf = Date.parse(response.headers.get("date") ?? "") || now;

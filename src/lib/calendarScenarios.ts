@@ -38,8 +38,25 @@ export function calendarScenarios(kind: EventKind | undefined, view: ScenarioVie
     .map((side) => ({ side, condition: scenarios[kind][side] }));
 }
 
+const dayMs = 86_400_000;
+
+function validTime(time: number) {
+  // JavaScript dates support 100 million days on either side of the Unix epoch.
+  return Number.isFinite(time) && Math.abs(time) <= 100_000_000 * dayMs;
+}
+
 export function isUpcoming(item: { time: number; dateOnly?: boolean }, now: number) {
-  return item.time + (item.dateOnly ? 86400000 : 0) > now;
+  if (!validTime(item.time) || !validTime(now)) return false;
+  return item.dateOnly === true
+    ? Math.floor(item.time / dayMs) >= Math.floor(now / dayMs)
+    : item.time > now;
+}
+
+function utcDay(date: string) {
+  if (typeof date !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)) return null;
+  const time = Date.parse(date);
+  // Date.parse can silently roll invalid dates into the next month.
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date ? time : null;
 }
 
 type History = { up: number; down: number; flat: number; first: string; last: string };
@@ -48,35 +65,48 @@ type History = { up: number; down: number; flat: number; first: string; last: st
 export function reactionOdds(history?: History) {
   if (!history) return null;
   const { up, down, flat, first, last } = history;
+  if (![up, down, flat].every((n) => Number.isSafeInteger(n) && n >= 0)) return null;
   const total = up + down + flat;
-  if (![up, down, flat].every((n) => Number.isSafeInteger(n) && n >= 0) || total < 12) return null;
-  const bullish = Math.round((1000 * up) / total) / 10;
-  const bearish = flat ? Math.round((1000 * down) / total) / 10 : Math.round((100 - bullish) * 10) / 10;
-  return { total, bullish, bearish, flat, first, last };
+  if (!Number.isSafeInteger(total) || total < 12) return null;
+
+  const start = utcDay(first);
+  const end = utcDay(last);
+  // The history importer counts each publication date once per category.
+  if (start === null || end === null || total > (end - start) / dayMs + 1) return null;
+
+  const upTenths = Math.round((1000 * up) / total);
+  const downTenths = flat ? Math.round((1000 * down) / total) : 1000 - upTenths;
+  return { total, bullish: upTenths / 10, bearish: downTenths / 10, flat, first, last };
+}
+
+const monthNames = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+
+function monthIndex(label: string) {
+  const month = label.trim().toLowerCase();
+  return monthNames.findIndex((name) => name === month || name.slice(0, 3) === month);
 }
 
 // Some FOMC meetings straddle two months. The published range ends in the second one.
 export function meetingEnd(year: string, months: string, day: string) {
-  const end = months.split("/").at(-1)?.trim();
-  if (!end || !/^\d{4}$/.test(year) || !/^\d{1,2}$/.test(day)) return null;
-  const names = [
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-  ];
-  const month = names.findIndex(
-    (name) => name === end.toLowerCase() || name.slice(0, 3) === end.toLowerCase(),
-  );
-  if (month < 0 || +day <= 0) return null;
-  const time = Date.UTC(+year, month, +day);
-  return new Date(time).getUTCMonth() === month ? time : null;
+  if (typeof year !== "string" || typeof months !== "string" || typeof day !== "string") return null;
+  if (!/^\d{1,2}$/.test(day)) return null;
+  const parts = months.split("/");
+  if (parts.length > 2) return null;
+  const [start, end = start] = parts.map(monthIndex);
+  if (start < 0 || (parts.length === 2 && end !== (start + 1) % 12)) return null;
+  const month = String(end + 1).padStart(2, "0");
+  return utcDay(year + "-" + month + "-" + day.padStart(2, "0"));
 }

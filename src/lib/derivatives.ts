@@ -64,12 +64,14 @@ function accountRatio(longs: unknown, shorts: unknown, ratio: unknown) {
 export function parseContractStats(body: unknown, now: number): DerivativePoint[] {
   if (!Array.isArray(body) || !Number.isFinite(now)) return [];
   const points = new Map<number, DerivativePoint>();
+  const conflicts = new Set<number>();
+  const fields = ["longs", "shorts", "ratio", "topRatio", "oi", "mark", "buySize", "sellSize"] as const;
   for (const item of body) {
     if (!row(item)) continue;
     const open = milliseconds(item.time);
     if (!open || open % minute !== 0) continue;
     const time = open + minute;
-    if (time > now || now - time >= 300 * minute) continue;
+    if (time > now || now - time >= 300 * minute || conflicts.has(time)) continue;
     // Only quote-currency notionals are compatible across USDT contracts.
     const longs = nonnegative(item.long_liq_usd_new ?? item.long_liq_usd);
     const shorts = nonnegative(item.short_liq_usd_new ?? item.short_liq_usd);
@@ -86,7 +88,14 @@ export function parseContractStats(body: unknown, now: number): DerivativePoint[
       point.buySize = buySize;
       point.sellSize = sellSize;
     }
-    points.set(time, point);
+    // Compare normalized values. Without a revision timestamp, conflicting
+    // copies leave a gap regardless of row order or subsequent repeats.
+    const prior = points.get(time);
+    if (!prior) points.set(time, point);
+    else if (fields.some((key) => prior[key] !== point[key])) {
+      points.delete(time);
+      conflicts.add(time);
+    }
   }
   const sorted = [...points.values()].sort((a, b) => a.time - b.time);
   const latest = sorted.at(-1);

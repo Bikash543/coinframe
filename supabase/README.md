@@ -35,3 +35,22 @@ A signed-in user's simulated balance, pending orders, open positions, last 100 c
 - Test in two browser profiles using a test account. Save a trade note in the first, then load the journal in the second. Take the second tab offline, edit the note on both devices and reconnect. Check for the conflict notice and confirm a choice before continuing.
 
 Signing out ends the session on this device. On shared devices, clear site data after signing out to remove cached lists and local demo activity. This also discards unsynced changes.
+
+## Paper trading leaderboard
+
+Run [leaderboard.sql](./leaderboard.sql) after [trading-sync.sql](./trading-sync.sql) and [signup-agreement.sql](./signup-agreement.sql). It can be rerun without clearing results. Keep `coinframe_board`, `coinframe_private` and `coinframe_consent` out of the exposed API schemas. The three public RPCs are `paper_leaderboard()`, `join_paper_leaderboard(p_nickname, p_base)` and `leave_paper_leaderboard(p_base)`. They require a permanent signed-in account and an accepted disclosure.
+
+Joining is optional. Other signed-in members see a nickname, rank, net USDT result and number of scored trades. Names are case-insensitively unique and accept 3–20 ASCII letters, numbers or underscores. The first 50 entries include new participants at zero. Totals rounded to cents determine shared ranks. The caller also gets their own entry outside the top 50.
+
+- Apply the updated trading sync function first. Joining and leaving require the latest synced wallet revision as `p_base` (null only for a new account). Both return the new revision and account. Resolve conflicts using the cloud wallet when a ranked account is involved.
+- Close regular positions and cancel resting orders before joining. The database saves the regular balance, starts a new run at 500 virtual USDT with zero net P&L, and retains the same journal. Each eligible synced close counts once after fees and recorded funding.
+- While ranked, account reset and starting balance edits are locked. If you confirm leaving to edit funds, the database removes your entry, rank, score and scored trade IDs, clears open positions and pending orders, and restores the previous practice funds. The latest 100 saved closes and their journal notes remain. Rejoining always starts fresh.
+- A direct reset, changed starting balance, or settled balance inconsistent with validated closes also ends the run. A corrected save includes the restored account. Keep the device clock accurate and sync regularly. A long offline session that loses unsynced closes from the 100-trade window can produce an unverifiable balance.
+- Prices and trade times come from the simulator. The database checks arithmetic and rejects inconsistent data, but users can edit snapshots. Use this for practice only. Never base prizes, access or payments on these scores.
+
+Run the integration test from the project root with an isolated in-memory PostgreSQL instance and simulated Auth. It needs no project credentials.
+
+```sh
+npm install --prefix .qa/leaderboard-tools --no-save --ignore-scripts @electric-sql/pglite@0.3.14
+node --test supabase/check-leaderboard.mjs
+```

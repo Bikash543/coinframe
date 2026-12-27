@@ -21,79 +21,143 @@ export function coreMeter(moves: Move[]) {
   }
   const buyers = core.filter((m) => supports(m, 1)).length;
   const sellers = core.filter((m) => supports(m, -1)).length;
-  const ready = count >= 18 && leaders.length === 2;
-  const aligned: Side =
-    leaders.length !== 2
-      ? "wait"
-      : leaders.every((m) => supports(m, 1))
-        ? "buy"
-        : leaders.every((m) => supports(m, -1))
-          ? "sell"
-          : "wait";
+  const leadersReady = leaders.length === 2;
+  const ready = count >= 18 && leadersReady;
+  const aligned: Side = !leadersReady
+    ? "wait"
+    : leaders.every((m) => supports(m, 1))
+      ? "buy"
+      : leaders.every((m) => supports(m, -1))
+        ? "sell"
+        : "wait";
   const side: Side =
     ready && aligned !== "wait" && enough(aligned === "buy" ? buyers : sellers, count)
       ? aligned
       : "wait";
-  return { side, ready, aligned, buyers, sellers, count };
+  return { side, ready, leadersReady, aligned, buyers, sellers, count };
 }
 
 export function tradeMeter(
   tickers: Ticker[],
-  opens: Map<string, Reference>,
+  opens: Map<string, Reference> | undefined,
   now: number,
   tracked: readonly string[],
   live: boolean,
   liquidity: string | null,
+  universe?: ReadonlySet<string>,
 ) {
-  const moves = new Map<string, Move>();
-  const wait: Side = "wait";
+  // Count each market once, even when a snapshot overlaps the stream.
+  const latest = new Map<string, Ticker>();
+  const clockReady = Number.isFinite(now) && now > 0;
   for (const t of tickers) {
-    const ref = opens.get(t.symbol);
     if (
-      !ref ||
-      !t.symbol ||
-      moves.has(t.symbol) ||
-      !Number.isFinite(now) ||
-      now <= 0 ||
-      !Number.isFinite(t.asOf) ||
-      t.asOf > now + 5000 ||
-      now - t.asOf > 90000 ||
-      !(ref.open > 0) ||
-      !Number.isFinite(ref.time) ||
-      Math.abs(now - ref.time - 14400000) > 300000 ||
+      !clockReady ||
+      !t?.symbol ||
+      (universe && !universe.has(t.symbol)) ||
+      !Number.isSafeInteger(t.asOf) ||
+      t.asOf <= 0 ||
+      t.asOf > now + 5_000 ||
+      now - t.asOf > 90_000 ||
+      !Number.isFinite(t.price) ||
+      t.price <= 0 ||
       !validMove(t.change) ||
-      !(t.price > 0)
+      (latest.get(t.symbol)?.asOf ?? 0) >= t.asOf
     )
       continue;
-    const four = (t.price / ref.open - 1) * 100;
-    if (validMove(four)) moves.set(t.symbol, { symbol: t.symbol, four, day: t.change });
+    latest.set(t.symbol, t);
   }
-  const matched = Array.from(moves.values());
+
+  const matched: Move[] = [];
+  let outsideWindow = 0;
+  let expired = 0;
+  for (const t of latest.values()) {
+    const ref = opens?.get(t.symbol);
+    if (
+      !ref ||
+      ref.symbol !== t.symbol ||
+      !Number.isFinite(ref.open) ||
+      ref.open <= 0 ||
+      !Number.isSafeInteger(ref.time) ||
+      ref.time <= 0
+    )
+      continue;
+    const offset = now - ref.time - 14_400_000;
+    if (Math.abs(offset) > 300_000) {
+      outsideWindow++;
+      if (offset > 0) expired++;
+      continue;
+    }
+    const four = (t.price / ref.open - 1) * 100;
+    if (validMove(four)) matched.push({ symbol: t.symbol, four, day: t.change });
+  }
+
   const count = matched.length;
+  const coverage = {
+    sampled: clockReady && live && !!opens,
+    fresh: latest.size,
+    outsideWindow,
+    missingOpen: latest.size - count - outsideWindow,
+  };
   const core = coreMeter(matched.filter((m) => tracked.includes(m.symbol)));
   const rising = matched.filter((m) => m.four > 0 && m.day > 0).length;
   const falling = matched.filter((m) => m.four < 0 && m.day < 0).length;
-  const ready = live && count >= 400;
-  // Signed share of the common sample in agreement across both horizons.
-  const score = ready ? Math.round(((rising - falling) * 100) / count) : null;
-  const direction: Side = !ready
-    ? wait
-    : enough(rising, count)
-      ? "buy"
-      : enough(falling, count)
-        ? "sell"
-        : wait;
-  const result = (side: Side, reason: string) => ({ side, reason, core, score, count, rising, falling });
-  if (!live) return result(wait, "Waiting for the live market feed.");
-  if (count < 400) return result(wait, "Need 400 fresh pairs with both timeframes.");
-  if (!core.ready) return result(wait, "Waiting for BTC, ETH and 18 core pairs in total.");
-  if (direction === wait) return result(wait, "Fewer than 60% of pairs agree across both windows.");
-  if (core.aligned !== direction) return result(wait, "BTC and ETH do not both confirm the move.");
-  if (core.side !== direction) return result(wait, "Too few core pairs confirm the move.");
-  if (liquidity !== "Moderate" && liquidity !== "High")
+  const flat = matched.filter((m) => m.four === 0 || m.day === 0).length;
+  // Breadth remains observable when core or liquidity confirmation is missing.
+  const score = live && count >= 400 ? Math.round(((rising - falling) * 100) / count) : null;
+  const result = (side: Side, label: string, reason: string) => ({
+    side,
+    label,
+    reason,
+    core,
+    score,
+    count,
+    rising,
+    falling,
+    flat,
+    coverage,
+  });
+  if (!clockReady) return result("wait", "Loading", "Waiting for market time.");
+  if (!live) return result("wait", "No live feed", "Breadth is hidden until the market feed is live.");
+  if (!opens) return result("wait", "Loading", "Checking 4h opening prices.");
+  if (score === null) {
+    if (!latest.size)
+      return result("wait", "No fresh quotes", "Quotes must be no more than 90 seconds old.");
+    if (expired === latest.size)
+      return result("wait", "Stale 4h data", "All opening prices are older than 4h 5m.");
+    if (!count)
+      return result("wait", "No 4h matches", "Waiting for 4h opening prices that match current quotes.");
     return result(
-      wait,
-      liquidity === "Low" ? "Overall liquidity is low." : "Waiting for fresh order books.",
+      "wait",
+      "Partial data",
+      count + " of the required 400 pairs have data for both periods.",
     );
-  return result(direction, "4h and 24h trends agree · Paper trading only.");
+  }
+  if (!core.ready)
+    return result(
+      "wait",
+      "Core incomplete",
+      core.leadersReady ? "At least 18 core pairs are required." : "BTC and ETH both need fresh data.",
+    );
+  const direction = enough(rising, count) ? "buy" : enough(falling, count) ? "sell" : null;
+  if (!direction)
+    return result(
+      "wait",
+      "Mixed",
+      flat === count
+        ? "Every pair was flat in at least one period."
+        : "Neither direction reached 60% agreement across both periods.",
+    );
+  if (core.aligned !== direction)
+    return result("wait", "Unconfirmed", "BTC and ETH do not both confirm the move.");
+  if (core.side !== direction)
+    return result("wait", "Unconfirmed", "Fewer than 60% of core pairs confirm the move.");
+  if (liquidity !== "Moderate" && liquidity !== "High")
+    return liquidity === "Low"
+      ? result("wait", "Low liquidity", "A bias requires moderate or high liquidity.")
+      : result("wait", "Awaiting depth", "Waiting for fresh order books.");
+  return result(
+    direction,
+    direction === "buy" ? "Bullish bias" : "Bearish bias",
+    "4h and 24h trends agree across the market and core pairs.",
+  );
 }
