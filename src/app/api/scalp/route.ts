@@ -10,6 +10,7 @@ import { advanceWindow, reconciliationIntervals, verifiedTail } from "@/lib/sign
 import {
   selectRatio,
   settledRadarPage,
+  radarRefreshMs,
   PAGE_SIZE,
   RANK_TTL,
   parseUniverse,
@@ -247,8 +248,9 @@ function pageData(universe: Universe, page: number, time: number, snapshot: stri
   const item = { key, expires: Math.min(end, issued + 15000), task };
   pages.set(page, item);
   void task.then(
-    ({ rows }) => {
-      if (settledRadarPage(rows, venue)) item.expires = end;
+    (batch) => {
+      item.expires = settledRadarPage(batch.rows, venue)
+        ? end : Math.min(end, batch.issued + radarRefreshMs(batch));
     },
     () => {
       item.expires = 0;
@@ -353,7 +355,7 @@ export async function GET(request: Request) {
   return Response.json(batch, {
     headers: publicFeedCache(
       ready ? 300 : 10,
-      ready ? deadline : Math.min(deadline, batch.issued + 15000),
+      ready ? deadline : Math.min(deadline, batch.issued + radarRefreshMs(batch)),
     ),
   });
 }

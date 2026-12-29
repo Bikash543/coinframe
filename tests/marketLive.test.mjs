@@ -663,3 +663,137 @@ test("sparse dashboard prices and a 100-print burst stay within the local update
   assert.equal(received.length,last);
  } finally {stop()}
 });
+
+test("a quiet selected pair cannot take live Signal and Radar feeds offline", async (t) => {
+  const { start, spot, tick, stop, received, navigator, window } = setup(t, async () => new Response(null, { status: 503 }));
+  try {
+    start("ASTR");
+    const ws = spot()[0];
+    ws.open();
+    assert.ok(ws.sent[0].params.includes("astrusdt@ticker"));
+    for (let i = 0; i < 14; i++) {
+      ws.receive([{ e: "24hrMiniTicker", E: Date.now(), s: "BNBUSDT", c: "100", o: "99", h: "102", l: "97", q: "40000" }]);
+      tick(1000);
+      await settle();
+    }
+    const feed = received.at(-1);
+    assert.equal(feed.status, "offline", "the selected pair still has no executable price");
+    assert.equal(feed.boardStatus, "live");
+    assert.equal(feed.venues.Binance, "live");
+    assert.equal(feed.marketLive, true);
+    assert.equal(feed.displayed, undefined);
+    assert.equal(feed.primaryRows[0].symbol, "BNB");
+    tick(9500);
+    assert.equal(received.at(-1).boardStatus, "offline", "a stalled feed expires");
+    navigator.onLine = false;
+    window.dispatchEvent(new Event("offline"));
+    assert.equal(received.at(-1).boardStatus, "offline");
+    assert.ok(Object.values(received.at(-1).venues).every((s) => s === "offline"));
+  } finally {
+    stop();
+  }
+});
+
+test("a fresh rolling price on a quiet Binance pair is display-only, then a real trade takes over", async (t) => {
+  let checks = 0;
+  const { start, tick, received, spot, price, stop, trade, disposers } = setup(t, (url) => {
+    if (url.pathname === "/api/v3/ticker") {
+      checks++;
+      assert.equal(url.searchParams.get("symbol"), "ASTRUSDT");
+      assert.equal(url.searchParams.get("symbolStatus"), "TRADING");
+      return Response.json({
+        symbol: "ASTRUSDT", lastPrice: "101", openPrice: "98", lowPrice: "90",
+        highPrice: "110", quoteVolume: "85000", count: 78, closeTime: Date.now(),
+        openTime: Math.floor(Date.now() / 60000) * 60000 - 86400000,
+      });
+    }
+    const source = url.searchParams.get("source");
+    return Response.json({ tickers: source === "Gate" ? [quote("Gate", "ASTR")] : [] });
+  });
+  try {
+    const prints = [];
+    disposers.push(watchPaperPrices(new Set(["ASTR"]), (q) => prints.push(q.price)));
+    start("ASTR");
+    await settle();
+    const ws = spot()[0];
+    ws.open();
+    tick(1800);
+    await settle();
+    assert.equal(checks, 1);
+    const feed = received.at(-1);
+    assert.equal(feed.boardStatus, "delayed");
+    assert.equal(feed.displayed.price, 101);
+    assert.equal(feed.displayed.source, "Binance");
+    assert.equal(feed.displayed.snapshotOnly, true);
+    assert.equal(feed.tickers.length, 0);
+    assert.equal(price.get("Binance", "ASTR"), null);
+    assert.deepEqual(prints, []);
+    ws.receive(trade("ASTR", 102));
+    ws.receive({ e: "24hrTicker", E: Date.now(), s: "ASTRUSDT", c: "102", o: "98", h: "110", l: "90", q: "86000" });
+    tick(160);
+    assert.equal(received.at(-1).displayed.price, 102);
+    assert.equal(received.at(-1).status, "live");
+    assert.equal(received.at(-1).displayed.snapshotOnly, undefined);
+    assert.deepEqual(prints, [102]);
+  } finally {
+    stop();
+  }
+});
+
+test("a Bybit backup stream counts independently and never makes the Binance market meter live", async (t) => {
+  const { start, tick, received, sockets, stop, navigator, window } = setup(t, async () => new Response(null, { status: 503 }));
+  try {
+    start();
+    const ws = sockets.find((socket) => socket.url.includes("bybit"));
+    ws.open();
+    ws.receive({ type: "snapshot", topic: "tickers.BTCUSDT", ts: Date.now(), data: {
+      symbol: "BTCUSDT", lastPrice: "100", turnover24h: "15000", price24hPcnt: "0.02",
+      lowPrice24h: "95", highPrice24h: "105",
+    }});
+    tick(300);
+    assert.equal(received.at(-1).boardStatus, "live");
+    assert.equal(received.at(-1).venues.Bybit, "live");
+    assert.equal(received.at(-1).marketLive, false);
+    assert.equal(received.at(-1).displayed.source, "Bybit");
+    navigator.onLine = false;
+    window.dispatchEvent(new Event("offline"));
+    assert.equal(received.at(-1).boardStatus, "offline");
+  } finally {
+    stop();
+  }
+});
+
+test("a standby Gate ticker follows selection without ever supplying a Binance trade", async t => {
+  const { sockets, start, tick, received, stop, price } = setup(t, () => Response.json({ tickers: [] }));
+  const feed = start("BTC");
+  try {
+    const gate = sockets.find(s => s.url.includes("gateio"));
+    gate.open();
+    const single = (event, pair) => gate.sent.some(m =>
+      m.channel === "spot.tickers" && m.event === event && m.payload.length === 1 && m.payload[0] === pair);
+    assert.equal(single("subscribe", "BTC_USDT"), true);
+    const frame = symbol => ({ event: "update", channel: "spot.tickers", time_ms: Date.now(), result: {
+      currency_pair: symbol + "_USDT", last: "100", change_percentage: "1", quote_volume: "1000",
+      high_24h: "101", low_24h: "98",
+    }});
+    gate.receive(frame("BTC"));
+    await settle();
+    tick(155);
+    assert.equal(received.at(-1).displayed.source, "Gate");
+    assert.equal(received.at(-1).tickers.length, 0);
+    assert.equal(price.get("Gate", "BTC").price, 100);
+    assert.ok(!price.get("Binance", "BTC"));
+    feed.select("ETH");
+    tick(800);
+    assert.equal(single("unsubscribe", "BTC_USDT"), true);
+    assert.equal(single("subscribe", "ETH_USDT"), true);
+    gate.receive(frame("BTC"));
+    gate.receive(frame("ETH"));
+    tick(200);
+    assert.equal(received.at(-1).displayed.symbol, "ETH");
+    assert.equal(received.at(-1).tickers.length, 0);
+    assert.ok(!gate.sent.some(m => m.channel === "spot.trades"));
+  } finally {
+    stop();
+  }
+});

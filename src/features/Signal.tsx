@@ -69,6 +69,7 @@ function useSignal(symbol: string) {
     let timer: ReturnType<typeof setTimeout>;
     let disposed = false;
     let force = refresh > 0;
+    let failed = 0;
     async function load() {
       if (disposed || document.hidden || navigator.onLine === false || active) return;
       clearTimeout(timer);
@@ -80,12 +81,18 @@ function useSignal(symbol: string) {
       force = false;
       let samples: Snapshot[] | undefined;
       let coreReady = false;
+      let incomplete = true;
       await loadSignal(
         symbol,
         venue(symbol),
         request.signal,
         (part) => {
           const ready = part.waiting.length === 0 && !part.loadingOI;
+          if (ready) incomplete = periods.some((period, i) => {
+            const span = period * 60000;
+            return !part.bars[i].length ||
+              part.context.oi?.closedAt?.[period] !== part.now - (part.now % span);
+          });
           if (!part.loadingDominance) samples ??= saveSnapshot(part.context.dominance);
           const next = { ...part, samples: samples ?? [] };
           // Retain a complete earlier reading during same-window refreshes.
@@ -124,7 +131,11 @@ function useSignal(symbol: string) {
         return;
       }
       setBusy(false);
-      timer = setTimeout(load, Math.min(30000, 300000 - (now % 300000) + 800));
+      // A just-closed candle or contract can take a few seconds to publish.
+      // Reuse the verified windows while retrying only the missing inputs.
+      if (!incomplete) failed = 0;
+      const delay = incomplete ? Math.min(30000, 5500 * 2 ** Math.min(3, failed++)) : 30000;
+      timer = setTimeout(load, Math.min(delay, 300000 - (now % 300000) + 800));
     }
     function pause() {
       clearTimeout(timer);
@@ -200,7 +211,9 @@ const Conditions = memo(function Conditions({
       document.removeEventListener("visibilitychange", check);
     };
   }, []);
-  const state = sample && sample.now >= boundary ? sample : undefined;
+  const state = sample?.context.symbol === symbol && sample.now >= boundary ? sample : undefined;
+  const spotSource = state?.spotSource ?? venue(symbol);
+  const alternate = spotSource !== venue(symbol);
   const oi = state?.context?.oi;
   const share = state?.context?.dominance;
   const delta = dominanceDelta(state?.samples ?? [], minutes);
@@ -256,7 +269,7 @@ const Conditions = memo(function Conditions({
         aria-label="Multi-timeframe analysis"
       >
         <div>
-          <span className={s.reviewTitle}>{label} momentum · 3 timeframes</span>
+          <span className={s.reviewTitle}>{label} momentum · {spotSource} candles{alternate ? " · Backup" : ""}</span>
           <strong>{pending ? "Checking timeframes" : verdict.title}</strong>
           <span className={s.explain}>
             {pending
@@ -461,7 +474,9 @@ const Conditions = memo(function Conditions({
             </>
           ) : (
             <div className={s.fallback}>
-              {current
+              {state && !pending && !state.bars[periods.indexOf(minutes)].length
+                ? "Waiting for verified " + label + " candles. Retrying automatically."
+                : current
                 ? current.reason
                 : pending
                   ? "Checking completed candles and open interest…"
@@ -551,7 +566,7 @@ const Conditions = memo(function Conditions({
             </p>
             <p>
               <b>
-                {symbol} · {label} · {venue(symbol)} spot.
+                {symbol} · {label} · {spotSource} spot.
               </b>{" "}
               EMA 9 {current?.emaFast != null ? price(current.emaFast) : "—"} · EMA 21{" "}
               {current?.emaSlow != null ? price(current.emaSlow) : "—"} · Previous range{" "}
@@ -567,7 +582,7 @@ const Conditions = memo(function Conditions({
         minutes={minutes}
         pattern={pattern}
         symbol={symbol}
-        state={pending ? undefined : state}
+        state={pending || alternate ? undefined : state}
         side={pending ? "wait" : verdict.side}
       />
     </>

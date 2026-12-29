@@ -3,20 +3,24 @@
 import { observePaperSymbols, preferTrade, publishPaperQuote } from "./paperPrices";
 import { createCurrentPrice, type CurrentPrice } from "./currentPrice";
 import { spotConnection, recentFeatured } from "./marketSocket";
+import { quietPairSnapshot, requestCandles } from "./binancePublic";
 import { chartCache } from "./chartCache";
 import { mergeLiveCandle, readLiveCandle, reconcileLiveChart, type LiveCandle } from "./liveCandle";
 import { applyChartPrint, type Observed } from "./chartPrint";
 import { extendChart } from "./extendChart";
-import { bybitStream, spotBook, spotSnapshots, type MarketStatus } from "./spotFeed";
+import {
+  bybitStream, feedHealth, spotBook, spotSnapshots,
+  type MarketStatus, type VenueStatus,
+} from "./spotFeed";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import {
   baseAsset,
   gateTrade,
   INTERVALS,
   isRow,
+  listed,
   sourceTicker,
   validSpot,
-  type SpotSource,
   parseTrade,
   SYMBOLS,
   TRACKED,
@@ -32,7 +36,8 @@ type Feed = {
   ranges: Record<string, Observed>;
   status: Status;
   online: boolean;
-  backupLive: boolean;
+  boardStatus: MarketStatus;
+  venues: VenueStatus;
   marketLive: boolean;
   display: Ticker[];
   displayed?: Ticker;
@@ -45,7 +50,8 @@ const empty: Feed = {
   ranges: {},
   status: "connecting",
   online: true,
-  backupLive: false,
+  boardStatus: "connecting",
+  venues: { Binance: "connecting", Bybit: "connecting", Gate: "connecting" },
   marketLive: false,
   display: [],
   primaryRows: [],
@@ -53,14 +59,6 @@ const empty: Feed = {
   lagMs: null,
 };
 const emptyCandles: Candle[] = [];
-
-async function get<T>(query: string, signal: AbortSignal): Promise<T> {
-  const res = await fetch("/api/markets?" + query, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(14000)]),
-  });
-  if (!res.ok) throw new Error("Market feed unavailable");
-  return res.json();
-}
 
 export function subscribeToMarkets(
   publish: (data: Feed) => void,
@@ -74,6 +72,7 @@ export function subscribeToMarkets(
   let gateRetry: ReturnType<typeof setTimeout>;
   let lastGate = 0;
   let gateOpened = 0;
+  let gateBackup = "";
   let subscriptionId = 1;
   let paperSymbols = new Set<string>();
   // Full trade streams are high-volume. Keep the selected pair, alerts and
@@ -86,6 +85,12 @@ export function subscribeToMarkets(
     | undefined;
   let activeChart = "";
   const wantedChart = () => (chart && chart.symbol === selectedSymbol ? chart.stream : "");
+  // The mini-ticker batch only includes changed markets. Request a focused
+  // ticker alongside trades for watched symbols outside the fixed core.
+  function tradeStreams(symbol: string) {
+    const pair = symbol.toLowerCase() + "usdt";
+    return stable.has(symbol) ? [pair + "@aggTrade"] : [pair + "@aggTrade", pair + "@ticker"];
+  }
   function desiredPairs() {
     return new Set([selectedSymbol,...paperSymbols]);
   }
@@ -102,7 +107,7 @@ export function subscribeToMarkets(
         : [...subscribed].filter((s) => !wanted.has(s));
       const params = pairs
         .filter((s) => venue(s) === "Binance")
-        .map((s) => s.toLowerCase() + "usdt@aggTrade");
+        .flatMap(tradeStreams);
       const extra = on ? nextChart : activeChart;
       if (extra && nextChart !== activeChart) params.push(extra);
       if (params.length && socket?.readyState === WebSocket.OPEN) {
@@ -117,6 +122,7 @@ export function subscribeToMarkets(
         for (const s of gate) gateSubscription(s, on);
       }
     }
+    if (syncGateBackup()) sent = true;
     subscribed = wanted;
     activeChart = nextChart;
     if (sent) lastReconcile = Date.now();
@@ -126,11 +132,22 @@ export function subscribeToMarkets(
     // Coalesce fast symbol changes into one add and one remove message.
     reconcileTimer = setTimeout(reconcile, Math.max(0, lastReconcile + 650 - Date.now()));
   }
-  function gateSubscription(s: string, on: boolean) {
+  // One standby ticker on the existing socket keeps a quiet selection
+  // covered without polling the full Gate board or subscribing to trades.
+  function syncGateBackup() {
+    if (gateSocket?.readyState !== WebSocket.OPEN) return false;
+    const next = venue(selectedSymbol) === "Binance" && listed(selectedSymbol, "Gate") ? selectedSymbol : "";
+    if (next === gateBackup) return false;
+    if (gateBackup) gateSubscription(gateBackup, false, "spot.tickers");
+    if (next) gateSubscription(next, true, "spot.tickers");
+    gateBackup = next;
+    return true;
+  }
+  function gateSubscription(s: string, on: boolean, channel = "spot.trades") {
     gateSocket?.send(
       JSON.stringify({
         time: Math.floor(Date.now() / 1000),
-        channel: "spot.trades",
+        channel,
         event: on ? "subscribe" : "unsubscribe",
         payload: [s + "_USDT"],
       }),
@@ -146,6 +163,7 @@ export function subscribeToMarkets(
   const started = Date.now();
   let clockOffset: number | null = null;
   const alternatives = spotBook();
+  const snapshotsAt = { Binance: 0, Bybit: 0, Gate: 0 };
   let primaryRevision = 0,
     lastPrimary = -1,
     lastBoard = 0,
@@ -200,6 +218,7 @@ export function subscribeToMarkets(
     const now = Date.now();
     if (
       navigator.onLine === false ||
+      quote.snapshotOnly ||
       !validSpot(quote, source, now) ||
       (streamed && now - quote.asOf > (source === "Binance" ? 9000 : 12000))
     )
@@ -361,8 +380,15 @@ export function subscribeToMarkets(
     const home = venue(selectedSymbol);
     const current = quotes.get(selectedSymbol);
     const displayed = alternatives.choose(selectedSymbol, current, now);
-    const backupLive =
-      !!displayed && displayed.source !== home && online && alternatives.streaming(displayed, now);
+    const health = feedHealth(now, started, online, {
+      Binance: streamFresh,
+      Bybit: bybit.fresh(now),
+      Gate: gateFresh,
+    }, snapshotsAt);
+    const sameHealth = health.status === data.boardStatus &&
+      health.venues.Binance === data.venues.Binance &&
+      health.venues.Bybit === data.venues.Bybit &&
+      health.venues.Gate === data.venues.Gate;
     const hasStream =
       (home === "Gate" ? gateFresh : streamFresh) && now - (streamedAt.get(selectedSymbol) ?? 0) < 15000;
     const status: Status = !online
@@ -383,7 +409,7 @@ export function subscribeToMarkets(
     const ageOut = now - lastBoard >= 1000;
     if (
       online === data.online &&
-      backupLive === data.backupLive &&
+      sameHealth &&
       !changed &&
       status === data.status &&
       marketLive === data.marketLive &&
@@ -411,7 +437,7 @@ export function subscribeToMarkets(
     }
     if (
       online === data.online &&
-      backupLive === data.backupLive &&
+      sameHealth &&
       !changed &&
       status === data.status &&
       marketLive === data.marketLive &&
@@ -423,7 +449,8 @@ export function subscribeToMarkets(
     data = {
       status,
       online,
-      backupLive,
+      boardStatus: health.status,
+      venues: sameHealth ? data.venues : health.venues,
       marketLive,
       display,
       displayed,
@@ -483,7 +510,7 @@ export function subscribeToMarkets(
       if (activeChart) params.push(activeChart);
       const wanted = desiredPairs();
       for (const symbol of wanted)
-        if (venue(symbol) === "Binance") params.push(symbol.toLowerCase() + "usdt@aggTrade");
+        if (venue(symbol) === "Binance") params.push(...tradeStreams(symbol));
       // Only replace this venue's subscriptions. Its peer may still be pending.
       subscribed = new Set([...subscribed].filter((s) => venue(s) === "Gate"));
       for (const symbol of wanted) if (venue(symbol) === "Binance") subscribed.add(symbol);
@@ -534,12 +561,14 @@ export function subscribeToMarkets(
       }
       if (msg.e === "24hrTicker") {
         const ticker = sourceTicker("Binance", msg, receipt);
-        if (!ticker || !setTicker(ticker, true) || receipt - ticker.asOf > 9000) return;
+        if (!ticker || (!stable.has(ticker.symbol) && !subscribed.has(ticker.symbol)) ||
+          !setTicker(ticker, true) || receipt - ticker.asOf > 9000) return;
       } else if (msg.e === "aggTrade") {
         const trade = parseTrade(baseAsset(msg.s), msg);
         if (
           !trade ||
-          venue(trade.symbol) !== "Binance" ||
+          !listed(trade.symbol, "Binance") ||
+          !subscribed.has(trade.symbol) ||
           receipt - trade.time > 9000 ||
           trade.time > receipt + 5000
         )
@@ -576,6 +605,8 @@ export function subscribeToMarkets(
     gateSocket = ws;
     ws.onopen = () => {
       if (gateSocket !== ws || signal.aborted) return;
+      gateBackup = "";
+      syncGateBackup();
       for (let i = 0; i < gatePairs.length; i += 25)
         ws.send(
           JSON.stringify({
@@ -603,12 +634,18 @@ export function subscribeToMarkets(
       if (!isRow(msg) || msg.event !== "update" || !isRow(msg.result)) return;
       const r = msg.result;
       const s = String(r.currency_pair).replace(/_USDT$/, "");
-      if (venue(s) !== "Gate") return;
+      const standby = s === selectedSymbol && s === gateBackup && msg.channel === "spot.tickers";
+      if (!standby && venue(s) !== "Gate") return;
       const time = Number(msg.time_ms ?? Number(msg.time) * 1000);
       if (!Number.isFinite(time)) return;
       if (msg.channel === "spot.tickers") {
         const quote = sourceTicker("Gate", r, time);
-        if (!quote || !setTicker(quote, true) || Date.now() - time > 12000) return;
+        if (!quote || Date.now() - time > 12000) return;
+        if (standby) {
+          if (!alternatives.put("Gate", quote, Date.now(), true)) return;
+          priceFeed.put("Gate", quote);
+          scheduleBoard();
+        } else if (!setTicker(quote, true)) return;
       } else if (msg.channel === "spot.trades" && (s === selectedSymbol || paperSymbols.has(s))) {
         const trade = gateTrade(s, r);
         if (!trade || Date.now() - trade.time > 12000 || trade.time > Date.now() + 5000) return;
@@ -631,7 +668,9 @@ export function subscribeToMarkets(
   }
 
   const snapshots = spotSnapshots((source, rows) => {
+    if (navigator.onLine === false) return;
     for (const row of rows) {
+      snapshotsAt[source] = Math.max(snapshotsAt[source], row.statsAsOf ?? row.asOf);
       if (source === venue(row.symbol)) setTicker(row);
       else if (alternatives.put(source, row, Date.now()) && row.symbol === selectedSymbol)
         priceFeed.put(source, row);
@@ -646,12 +685,27 @@ export function subscribeToMarkets(
       schedule();
     }
   });
+  const updateQuietPair = quietPairSnapshot((row) => {
+    if (navigator.onLine === false || document.hidden || row.symbol !== selectedSymbol) return;
+    // Only the display book sees this snapshot. Never advance the clock on
+    // the execution stream or overwrite a trade in the selected price feed.
+    if (alternatives.put("Binance", row, Date.now())) {
+      snapshotsAt.Binance = Math.max(snapshotsAt.Binance, row.asOf);
+      flush(true);
+    }
+  }, signal);
   const bybitPairs = SYMBOLS.filter((s) => venue(s) === "Gate");
   function refreshBackups(now: number, urgent = false) {
     if (navigator.onLine === false || signal.aborted || (document.hidden && !paperSymbols.size)) return;
     const binanceUp = now - lastMessage < 6500 && socket?.readyState === WebSocket.OPEN;
     const gateUp = now - lastGate < 8500 && gateSocket?.readyState === WebSocket.OPEN;
-    const quiet = now - (quotes.get(selectedSymbol)?.asOf ?? 0) > 10000;
+    const current = quotes.get(selectedSymbol);
+    const quiet = now - (current?.statsAsOf ?? current?.asOf ?? 0) > 10000;
+    void updateQuietPair(selectedSymbol, !document.hidden && quiet);
+    const shown = alternatives.choose(selectedSymbol, current, now);
+    const backupNeeded = quiet && !(shown && (
+      (shown.snapshotOnly && now - shown.asOf < 15000) || alternatives.streaming(shown, now)
+    ));
     const standby = !binanceUp && now - started > 1800;
     bybit.update(
       document.hidden
@@ -661,11 +715,12 @@ export function subscribeToMarkets(
     );
     snapshots.update(
       now,
-      binanceUp && !(quiet && venue(selectedSymbol) === "Binance"),
+      binanceUp,
       gateUp && !(quiet && venue(selectedSymbol) === "Gate"),
       bybit.fresh(now),
       selectedSymbol,
       urgent,
+      backupNeeded,
     );
   }
 
@@ -727,6 +782,8 @@ export function subscribeToMarkets(
       gateSocket?.close();
       socket = gateSocket = null;
       lastMessage = lastGate = lastMarket = 0;
+      snapshotsAt.Binance = snapshotsAt.Gate = snapshotsAt.Bybit = 0;
+      void updateQuietPair(selectedSymbol, false);
       clearTimeout(connectDeadline);
       clearTimeout(reconnect);
       clearTimeout(gateRetry);
@@ -762,6 +819,7 @@ export function subscribeToMarkets(
       if (next === selectedSymbol) return;
       priceFeed.reset();
       selectedSymbol = next;
+      void updateQuietPair(next, false);
       queueReconcile();
       lags.length = 0;
       changed = true;
@@ -885,22 +943,9 @@ export function useMarket(
       (chartSource === venue(symbol) ? "" : "&source=" + chartSource);
 
     async function loadCandles(request: AbortSignal, suffix = "") {
-      const data = await get<{
-        symbol: string;
-        interval: number;
-        candles: Candle[];
-        source?: SpotSource;
-      }>(query + suffix, request);
-      if (
-        data.symbol !== symbol ||
-        data.interval !== interval ||
-        (data.source ?? venue(symbol)) !== chartSource ||
-        !Array.isArray(data.candles) ||
-        !data.candles.length
-      ) {
-        throw new Error("Unexpected chart response");
-      }
-      return data.candles;
+      const rows = await requestCandles(query + suffix, chartSource, symbol, interval, suffix ? 4 : 720, request);
+      if (!rows) throw new Error("Unexpected chart response");
+      return rows;
     }
 
     async function refresh() {
@@ -975,7 +1020,9 @@ export function useMarket(
   const rows = history?.key === key ? history.rows : emptyCandles;
   const quote =
     allowAlternateChart && displayed ? displayed : feed.tickers.find((t) => t.symbol === symbol);
-  const price = quote?.price;
+  // A rolling summary can describe the last trade in an earlier candle.
+  // Never draw it as a new print in the current bar.
+  const price = quote?.snapshotOnly ? undefined : quote?.price;
   const asOf = quote?.asOf;
   const observed = chartSource !== venue(symbol) ? undefined : feed.ranges[symbol + "-" + interval];
   const candles = useMemo(
@@ -990,7 +1037,8 @@ export function useMarket(
     tickers,
     status,
     online: feed.online,
-    backupLive: feed.backupLive,
+    boardStatus: feed.boardStatus,
+    venues: feed.venues,
     marketLive,
     lagMs,
     candles,

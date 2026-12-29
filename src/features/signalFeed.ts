@@ -1,5 +1,7 @@
 import { advanceWindow, reconciliationIntervals, verifiedTail } from "@/lib/signalWindow";
-import type { Candle, SpotSource } from "@/lib/market";
+import { listed, SPOT_SOURCES, type Candle, type SpotSource } from "@/lib/market";
+import { requestCandles } from "@/lib/binancePublic";
+import { priorityFeed } from "../lib/priorityFeed.mjs";
 import type { dominance, preferredInterest } from "@/lib/signalSources";
 
 export const periods = [5, 15, 60] as const;
@@ -11,13 +13,13 @@ export type SignalContext = {
 };
 export type SignalProgress = {
   context: SignalContext;
+  spotSource: SpotSource;
   bars: Candle[][];
   now: number;
   waiting: Period[];
   loadingOI: boolean;
   loadingDominance: boolean;
 };
-type Bars = { symbol: string; interval: number; source?: SpotSource; candles: Candle[] };
 
 async function get<T>(url: string, signal: AbortSignal, priority: RequestPriority): Promise<T | null> {
   try {
@@ -64,6 +66,7 @@ export function signalFeed(readChart?: ReadChart) {
     const window = signalBoundary(started);
     let state: SignalProgress = {
       context: { symbol, oi: null, dominance: null },
+      spotSource: source,
       bars: periods.map(() => []),
       now: started,
       waiting: [...periods],
@@ -78,15 +81,15 @@ export function signalFeed(readChart?: ReadChart) {
       state = { ...state, ...patch, now: Date.now() };
       publish(state);
     }
-    async function history(minutes: Period, index: number) {
+    async function history(minutes: Period, exchange: SpotSource, request = signal) {
       const length = minutes * 60000;
       const end = started - (started % length);
-      const key = source + "/" + symbol + "/" + minutes;
+      const key = exchange + "/" + symbol + "/" + minutes;
       const warm = cache.get(key);
       const saved = !force && warm?.end === end ? warm.data : undefined;
       let rows: Candle[] = saved ?? [];
       if (!saved) {
-        const chart = !force && readChart?.(source, symbol, minutes, started);
+        const chart = !force && readChart?.(exchange, symbol, minutes, started);
         let closed = chart ? verifiedTail(chart, end, length) : undefined;
         let snapshot = end;
         const advance =
@@ -95,29 +98,21 @@ export function signalFeed(readChart?: ReadChart) {
           warm.end + length === end &&
           end - warm.snapshot < reconciliationIntervals * length;
         if (!closed) {
-          const download = async (limit: number) => {
-            const item = await get<Bars>(
-              "/api/markets?kind=candles&limit=" + limit + "&symbol=" + symbol + "&interval=" + minutes,
-              signal,
-              "high",
+          const download = (limit: number) =>
+            requestCandles(
+              "kind=candles&limit=" + limit + "&symbol=" + symbol + "&interval=" + minutes +
+                (exchange === source ? "" : "&source=" + exchange),
+              exchange, symbol, minutes, limit, request,
             );
-            if (
-              item?.symbol === symbol &&
-              item.interval === minutes &&
-              (!item.source || item.source === source) &&
-              Array.isArray(item.candles)
-            )
-              return item.candles;
-          };
           const item = await download(advance ? 4 : 120);
-          if (!valid()) return;
+          if (!valid() || request.aborted) return;
           if (advance && item && warm) {
             closed = advanceWindow(warm.data, item, end, length);
             if (closed) snapshot = warm.snapshot;
             // Repair a changed or missing close, but respect outages and throttling.
             else rows = item.length >= 119 ? item : ((await download(120)) ?? []);
           } else rows = item ?? [];
-          if (!valid()) return;
+          if (!valid() || request.aborted) return;
           closed ??= verifiedTail(rows, end, length);
         }
         if (closed) rows = closed;
@@ -127,11 +122,56 @@ export function signalFeed(readChart?: ReadChart) {
           cache.set(key, { end, snapshot, data: closed });
         }
       }
-      emit({
-        bars: state.bars.map((old, i) => (i === index ? rows : old)),
-        waiting: state.waiting.filter((p) => p !== minutes),
-      });
+      return rows;
     }
+
+    async function prices() {
+      const missing: Period[] = [];
+      await Promise.all(periods.map(async (minutes, index) => {
+        const rows = await history(minutes, source);
+        if (!valid() || !rows) return;
+        const length = minutes * 60000;
+        const lastClosed = started - (started % length) - length;
+        const recent = rows.at(-1)?.time === lastClosed / 1000 + length / 1000 ? rows.at(-2) : rows.at(-1);
+        if (!recent || recent.time * 1000 !== lastClosed || recent.closed !== true) {
+          missing.push(minutes);
+          return;
+        }
+        emit({
+          bars: state.bars.map((old, i) => (i === index ? rows : old)),
+          waiting: state.waiting.filter((p) => p !== minutes),
+        });
+      }));
+      if (!valid() || !missing.length) return;
+      // Probe the missing period first. A partial alternate cannot be joined
+      // to the primary series. Only switch after verifying all three closes.
+      const controller = new AbortController();
+      const request = AbortSignal.any([signal, controller.signal]);
+      const backups = SPOT_SOURCES.filter((s) => s !== source && listed(symbol, s));
+      const fallback = await priorityFeed<{ spotSource: SpotSource; bars: Candle[][] }>(
+        backups.map((exchange) => async () => {
+          if (!valid() || request.aborted) return null;
+          const probe = missing[0];
+          const checked = async (period: Period) => {
+            const rows = await history(period, exchange, request);
+            const span = period * 60000;
+            return rows && verifiedTail(rows, started - (started % span), span);
+          };
+          const first = await checked(probe);
+          if (!first || !valid() || request.aborted) return null;
+          const bars = await Promise.all(periods.map((p) => p === probe ? first : checked(p)));
+          if (!bars.every((row) => row !== undefined)) return null;
+          return { spotSource: exchange, bars };
+        }),
+        (rows) => rows.find((r) => r !== null) ?? null,
+        () => true,
+        700,
+        6200,
+      );
+      controller.abort();
+      emit({ ...fallback, waiting: [] });
+    }
+
     async function interest() {
       // Switching back to a coin can reuse a just-verified reading. A new
       // close, missing interval or manual refresh always requests fresh OI.
@@ -175,6 +215,6 @@ export function signalFeed(readChart?: ReadChart) {
       emit({ loadingDominance: false, context: { ...state.context, dominance: share } });
     }
     if (!valid()) return;
-    await Promise.all([interest(), ...periods.map(history), marketShare()]);
+    await Promise.all([interest(), prices(), marketShare()]);
   };
 }

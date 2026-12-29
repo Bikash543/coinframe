@@ -117,3 +117,17 @@ test("Radar returns both ratios in one scan, checks only the primary venue, and 
   assert.equal(a.snapshot, b.snapshot);
   assert.equal(ranks, 1);
 });
+
+test("incomplete Radar pages retry promptly after a close and back off without relaxing validation", async () => {
+  const { radarRefreshMs } = await import("../src/lib/scalpRanks.ts");
+  const time = 1800000000;
+  const pending = { asset: { excluded: null }, read: null };
+  const excluded = { asset: { excluded: "Stablecoin" }, read: null };
+  const ready = { ...pending, read: { plan: null } };
+  const delay = (row, age) => radarRefreshMs({ rows: [row], time, issued: time * 1000 + age });
+  assert.equal(delay(pending, 1500), 5000);
+  assert.equal(delay(pending, 31000), 9500);
+  assert.equal(delay(pending, 90000), 15000);
+  assert.equal(delay(ready, 1500), 15000);
+  assert.equal(delay(excluded, 1500), 15000);
+});

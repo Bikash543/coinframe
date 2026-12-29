@@ -151,7 +151,7 @@ test("delayed data uses three short retries without spending or postponing the c
   assert.equal(page.missingInterest, 2);
   assert.equal(page.missingContracts, 1);
   for (let n = 0; n < 3; n++) {
-    assert.equal(page.retryAt, now + 45_000);
+    assert.equal(page.retryAt, now + [12_000, 25_000, 45_000][n]);
     now = page.retryAt;
     page = await get(60);
   }
@@ -467,7 +467,7 @@ test("one delayed close retries just its market and never carries over to a new 
     const pair = new URL(url).searchParams.get("symbol");
     requests.push(pair);
     const close = Math.floor(now / (5 * minute)) * (5 * minute);
-    const late = pair === "SOLUSDT" && now < end + 45_000;
+    const late = pair === "SOLUSDT" && now < end + 20_000;
     return snapshot(candles(late ? close - 5 * minute : close, 5));
   });
   const page = await get(5);
@@ -475,6 +475,7 @@ test("one delayed close retries just its market and never carries over to a new 
   assert.equal(requests.length, 25);
   assert.equal(page.checked, 25);
   assert.equal("waiting" in page, false);
+  assert.equal(page.retryAt, now + 12_000);
   now = page.retryAt;
   const [recovered, shared] = await Promise.all([get(5), get(5)]);
   assert.deepEqual(shared, recovered);
@@ -655,4 +656,29 @@ test("a 500-market rollover validates all pairs on both venues using four rows e
   now += length;
   await run();
   assert.equal(rows, 2000);
+});
+
+test("the scanner can recover one dropped Binance history from a fully verified Bybit market", async t => {
+  const end = base + 87 * hour;
+  t.mock.method(Date, "now", () => end + 12500);
+  const attempts = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const { pathname, searchParams } = new URL(url);
+    const symbol = searchParams.get("symbol");
+    if (pathname.endsWith("/klines")) {
+      if (symbol === "BTCUSDT" || symbol === "ETHUSDT") return new Response(null, { status: 400 });
+      return snapshot(candles(end, 5));
+    }
+    if (pathname.endsWith("/kline")) {
+      attempts.push(symbol);
+      const list = candles(end, 5, 200, symbol === "BTCUSDT" ? 120 : 60).reverse();
+      return snapshot({ retCode: 0, time: Date.now(), result: { category: "spot", symbol, list } });
+    }
+    return new Response(null, { status: 400 });
+  });
+  const data = await get(5);
+  assert.deepEqual(attempts.sort(), ["BTCUSDT", "ETHUSDT"]);
+  assert.ok(data.matches.some(r => r.symbol === "BTC" && r.spotSource === "Bybit" && r.pullbackRisk));
+  assert.equal(data.matches.some(r => r.symbol === "ETH"), false);
+  assert.ok(data.gaps.some(g => g.symbol === "ETH" && g.reason === "latePrice"));
 });

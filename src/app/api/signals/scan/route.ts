@@ -1,5 +1,5 @@
 import { publicFeedCache } from "@/lib/publicFeedCache";
-import { SYMBOLS, venue, type Candle } from "@/lib/market";
+import { SYMBOLS, SPOT_SOURCES, listed, venue, type Candle, type SpotSource } from "@/lib/market";
 import { advanceWindow, reconciliationIntervals, verifiedTail } from "@/lib/signalWindow";
 import { matchContract, preferredInterest } from "@/lib/signalSources";
 import { spotConditions, scanRow, type SignalMatch } from "@/features/signals";
@@ -20,7 +20,7 @@ type Result = {
   total: number;
   next: number | null;
 };
-type Spot = ReturnType<typeof spotConditions>;
+type Spot = ReturnType<typeof spotConditions> & { spotSource?: SpotSource };
 type ScanState = {
   result: Result;
   // Only retain a compact calculation for candidates still waiting for OI.
@@ -42,7 +42,7 @@ const size = 25;
 // and timeframe, with a fresh full snapshot at least every 12 intervals.
 type History = { end: number; snapshot: number; rows: Candle[] };
 const histories = new Map<string, History>();
-async function scanHistory(symbol: string, interval: Interval, end: number) {
+async function primaryHistory(symbol: string, interval: Interval, end: number) {
   const key = venue(symbol) + "/" + symbol + "/" + interval;
   const length = interval * 60_000;
   const saved = histories.get(key);
@@ -54,7 +54,7 @@ async function scanHistory(symbol: string, interval: Interval, end: number) {
       return rows;
     }
     // Avoid a second request if this response already missed the scan.
-    // Request errors are left to the normal page retry.
+    // A transport failure can still use a complete independent venue.
     if (Date.now() >= end + length) return [];
   }
   const full = await candles(symbol, interval, 120);
@@ -63,6 +63,23 @@ async function scanHistory(symbol: string, interval: Interval, end: number) {
     histories.set(key, { end, snapshot: end, rows: confirmed });
   }
   return full;
+}
+
+// Do not stitch histories together. A failed request can use another
+// listed venue only if the full closed window passes the same checks.
+// Thin histories and provisional closes keep their usual gap handling.
+async function scanHistory(symbol: string, interval: Interval, end: number, expired: () => boolean) {
+  const bars = await primaryHistory(symbol, interval, end).catch(() => []);
+  if (bars.length) return { bars, spotSource: undefined };
+  const length = interval * 60_000;
+  for (const source of SPOT_SOURCES) {
+    if (expired() || Date.now() >= end + length) break;
+    if (source === venue(symbol) || !listed(symbol, source)) continue;
+    const history = await candles(symbol, interval, 120, source).catch(() => []);
+    const checked = verifiedTail(history, end, length);
+    if (checked) return { bars: checked, spotSource: source };
+  }
+  return null;
 }
 
 // Keep one page of work small. Only a candidate requires a contract history.
@@ -98,12 +115,13 @@ async function scan(
       try {
         let spot = previous?.waiting.get(symbol);
         if (!spot) {
-          const bars = await Promise.race([scanHistory(symbol, interval, end), timeout]);
-          if (!bars) {
+          const history = await Promise.race([scanHistory(symbol, interval, end, () => expired), timeout]);
+          if (!history) {
             gaps.push({ symbol, reason: "latePrice" });
             continue;
           }
-          spot = spotConditions(bars, interval, end);
+          const { bars, spotSource } = history;
+          spot = { ...spotConditions(bars, interval, end), spotSource };
           if (spot.state === "Unavailable") {
             // Gaps in history and insufficient history won't settle on retry.
             const latest = bars.at(-1)?.time === end / 1000 ? bars.at(-2) : bars.at(-1);
@@ -125,7 +143,11 @@ async function scan(
         const rows = scanRow(symbol, spot, change, end);
         if (rows)
           matches.push(
-            ...rows.map((row) => (oi && row.oiChange !== null ? { ...row, oiSource: oi.source } : row)),
+            ...rows.map((row) => ({
+              ...row,
+              spotSource: spot.spotSource,
+              oiSource: oi && row.oiChange !== null ? oi.source : undefined,
+            })),
           );
       } catch {
         gaps.push({ symbol, reason: "latePrice" });
@@ -201,7 +223,13 @@ export async function GET(request: Request) {
           pending.until = Math.min(pending.until, pending.catalogAt);
         }
         if ((result.delayed || result.benchmarkMissing) && pending.retries < 3) {
-          pending.until = Math.min(pending.until, Date.now() + 45_000);
+          // A first request just after the close often beats the provider's
+          // publication. Recheck incomplete markets sooner, then back off.
+          // Keep the three-request budget and separate catalog deadline.
+          const early = result.delayed > 0 && Date.now() - end < 60_000;
+          const delay = early && pending.retries === 0 ? 12_000 :
+            early && pending.retries === 1 ? 25_000 : 45_000;
+          pending.until = Math.min(pending.until, Date.now() + delay);
         }
       })
       .catch(() => {

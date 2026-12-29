@@ -23,7 +23,7 @@ export async function GET(request: Request) {
   try {
     if (kind === "tickers" || kind === "featured") {
       const rows = await tickers(source ?? undefined, subset === "primary", kind === "featured");
-      if (!rows.length) return unavailable();
+      if (!rows.length) return unavailable(source ?? undefined);
       if (kind === "featured") {
         const featured = rows.filter((t) => ["BTC", "ETH", "SOL", "XRP"].includes(t.symbol));
         if (!featured.length) return unavailable();
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
         limit === null ? 720 : Number(limit),
         source ?? venue(symbol),
       );
-      if (!rows.length) return unavailable();
+      if (!rows.length) return unavailable(source ?? venue(symbol));
       const close = rows[rows.length - 1].time * 1000 + minutes * 60000;
       return Response.json(
         { candles: rows, symbol, interval: minutes, source: source ?? venue(symbol) },
@@ -51,6 +51,6 @@ export async function GET(request: Request) {
     }
     return Response.json({ error: "Unsupported data type" }, { status: 400 });
   } catch {
-    return unavailable();
+    return unavailable(source ?? (kind === "candles" ? venue(symbol) : undefined));
   }
 }

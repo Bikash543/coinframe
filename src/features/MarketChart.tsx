@@ -188,7 +188,12 @@ function MarketChart({
         <div className="chart-actions">
           {!archive && (
             <>
-              <small className="exchange-name">{source}</small>
+              <small className="exchange-name">
+                {source}
+                {quote && now && now - quote.asOf > 15000
+                  ? " · " + Math.floor((now - quote.asOf) / 1000) + "s ago"
+                  : quote?.snapshotOnly ? " · Snapshot" : ""}
+              </small>
               <div className="intervals" role="group" aria-label="Chart interval">
                 {Array.from(INTERVALS).map(([n, text]) => (
                   <button

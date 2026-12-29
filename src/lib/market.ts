@@ -15,6 +15,7 @@ export type Candle = {
 export const SPOT_SOURCES = ["Binance", "Bybit", "Gate"] as const;
 export type SpotSource = (typeof SPOT_SOURCES)[number];
 export type Ticker = {
+  snapshotOnly?: true; // Rolling statistics, never a trade or an executable price.
   source?: SpotSource; // Display quotes can use a different venue from the execution feed.
   symbol: string;
   price: number;

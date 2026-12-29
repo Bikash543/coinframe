@@ -6,6 +6,8 @@ const market = new URL("../src/lib/market.ts", import.meta.url).href;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "@/lib/market" || specifier === "./market") return next(market, context);
+    if (specifier === "@/lib/binancePublic")
+      return next(new URL("../src/lib/binancePublic.ts", import.meta.url).href, context);
     if (specifier === "@/lib/signalWindow")
       return next(new URL("../src/lib/signalWindow.ts", import.meta.url).href, context);
     if (specifier === "@/lib/signalSources")
@@ -335,9 +337,11 @@ test("a normal Signal refresh fetches only four candles for a new interval and v
   t.mock.method(globalThis, "fetch", async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
     if (params.get("part")) return response({ symbol: "BTC", oi: null, dominance: null }, now);
-    const n = Number(params.get("interval"));
+    const direct = url.startsWith("https://data-api.binance.vision/");
+    const n = direct ? Number.parseInt(params.get("interval"), 10) : Number(params.get("interval"));
     const limit = Number(params.get("limit"));
-    calls.push([n, limit]);
+    const provider = direct ? "public" : params.get("source");
+    calls.push(provider ? [n, limit, provider] : [n, limit]);
     const item = candlesticks(n, now);
     item.candles = item.candles.slice(-limit);
     if (n === 5 && mode === "change") item.candles.at(-3).volume = 245;
@@ -387,7 +391,7 @@ test("a normal Signal refresh fetches only four candles for a new interval and v
   ]);
   mode = "offline";
   const outage = await run(4);
-  assert.deepEqual(calls, [[5, 4]]);
+  assert.deepEqual(calls, [[5, 4], [5, 4, "public"], [5, 120, "Bybit"], [5, 120, "Gate"]]);
   assert.deepEqual(outage.bars[0], []);
   mode = "normal";
   await run(4);
@@ -397,8 +401,10 @@ test("a normal Signal refresh fetches only four candles for a new interval and v
   assert.deepEqual(calls, [
     [5, 4],
     [5, 120],
+    [5, 120, "Bybit"],
+    [5, 120, "Gate"],
   ]);
-  assert.equal(incomplete.bars[0].at(-2).closed, false);
+  assert.deepEqual(incomplete.bars[0], []);
   mode = "normal";
   await run(5);
   assert.deepEqual(calls, [[5, 120]]);
@@ -407,4 +413,87 @@ test("a normal Signal refresh fetches only four candles for a new interval and v
     [5, 120],
     [15, 4],
   ]);
+});
+
+test("Signal recovers a dropped five-minute response with one coherent venue and returns to Binance", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const calls = [];
+  let restored = false;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://test.invalid/");
+    const p = url.searchParams;
+    if (p.get("part")) return response({ symbol: "BTC" });
+    const source = p.get("source") || "Binance";
+    const n = Number(p.get("interval"));
+    calls.push([source, n]);
+    if (!restored && source === "Binance" && n === 5)
+      return new Response(null, { status: 503, headers: { "Retry-After": "60" } });
+    const bars = candlesticks(n, end);
+    bars.source = source;
+    for (const b of bars.candles) b.volume = source === "Binance" ? 100 : 150;
+    return response(bars);
+  });
+  const load = signalFeed();
+  const states = [];
+  const run = () => load("BTC", "Binance", new AbortController().signal, (state) => states.push(state));
+  await run();
+  assert.deepEqual(calls, [
+    ["Binance", 5], ["Binance", 15], ["Binance", 60],
+    ["Bybit", 5], ["Bybit", 15], ["Bybit", 60],
+  ]);
+  assert.equal(states.at(-1).spotSource, "Bybit");
+  assert.deepEqual(states.at(-1).waiting, []);
+  assert.ok(states.at(-1).bars.every((rows) => rows.length === 119));
+  for (const state of states)
+    assert.ok(state.bars.flat().every((bar) => bar.closed && bar.volume === (state.spotSource === "Bybit" ? 150 : 100)));
+  restored = true;
+  calls.length = 0;
+  await run();
+  assert.deepEqual(calls, [["Binance", 5]]);
+  assert.equal(states.at(-1).spotSource, "Binance");
+  assert.ok(states.at(-1).bars.every((rows) => rows.length === 119));
+});
+
+test("a partial backup or a mismatched source cannot fill a missing Signal window", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const p = new URL(path, "https://test.invalid/").searchParams;
+    if (p.get("part")) return response({ symbol: "BTC" });
+    const source = p.get("source") || "Binance";
+    const n = Number(p.get("interval"));
+    const item = candlesticks(n, end);
+    if (source === "Binance" && n === 15) return new Response(null, { status: 429 });
+    if (source === "Bybit") {
+      item.source = source;
+      if (n === 5) item.candles[50].closed = false;
+    }
+    // The Gate request gets a mismatched, untrusted response.
+    return response(item);
+  });
+  let result;
+  await signalFeed()("BTC", "Binance", new AbortController().signal, (state) => { result = state; });
+  assert.equal(result.spotSource, "Binance");
+  assert.deepEqual(result.bars.map((list) => list.length), [119, 0, 119]);
+});
+
+test("a just-closed interest sample can refresh on the next retry instead of staying empty for 45s", async t => {
+  let now = end;
+  let primary = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.includes("fapi.binance.com")) {
+      primary++;
+      return response(binance("LINKUSDT", primary > 1 ? [0, 5, 15, 60] : [5, 15, 60]), now);
+    }
+    return response([], now);
+  });
+  assert.equal((await preferredInterest("LINK")).closedAt[5], null);
+  now += 3000;
+  assert.equal((await preferredInterest("LINK")).closedAt[5], null);
+  assert.equal(primary, 1);
+  now += 3000;
+  const fresh = await preferredInterest("LINK");
+  assert.equal(fresh.closedAt[5], boundary);
+  assert.equal(fresh.source, "Binance");
+  assert.equal(primary, 2);
 });

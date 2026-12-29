@@ -141,7 +141,9 @@ function openDepth(symbol: string, source: Source, publish: Publish, channel?: D
       if (signal.aborted || depthStatus(book, streamed, started, now) === "live") return;
       const next = readDepthBook(symbol, data, now);
       if (!next || (book && next.time <= book.time)) return;
-      book = next;
+      // Binance streams use local receipt time. A server clock a few seconds
+      // ahead must not suppress subsequent live books. Only move time back.
+      book = source === "Binance" && next.time > now ? { ...next, time: now } : next;
       streamed = false;
       show();
     } catch {

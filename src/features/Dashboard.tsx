@@ -59,7 +59,7 @@ import { needsSpotFeed } from "@/lib/marketWarmup";
 import { navigation, sections, requiresLogin } from "@/lib/sections";
 import type { Period as DerivativePeriod } from "@/lib/derivativeBias";
 import { useMarket } from "@/lib/useMarket";
-import { SYMBOLS, venue } from "@/lib/market";
+import { SPOT_SOURCES, SYMBOLS, venue } from "@/lib/market";
 import { clock } from "@/lib/format";
 import { AccountPanel, useWatchlist } from "./WatchAccount";
 import ThemeSwitch from "./ThemeSwitch";
@@ -361,7 +361,8 @@ export default function Dashboard({ children }: { children: ReactNode }) {
     tickers,
     primaryRows,
     online,
-    backupLive,
+    venues,
+    boardStatus: marketStatus,
     display: rows,
     displayed,
     chartSource,
@@ -454,24 +455,22 @@ export default function Dashboard({ children }: { children: ReactNode }) {
   );
   const currentQuote = tickers.find((t) => t.symbol === symbol);
   const quote = isFreshQuote(currentQuote, now) ? currentQuote : undefined;
+  const displayQuote = online && isFreshQuote(displayed, now) ? displayed : undefined;
   // Never mix backup quotes into historical references, paper fills or alerts.
   const fresh = useMemo(() => (overview ? freshQuotes(rows, now) : []), [overview, rows, now]);
   const references = useMemo(
-    () => (overview && status !== "offline" ? freshQuotes(primaryRows, now) : []),
-    [overview, primaryRows, now, status],
+    () => (overview && online ? freshQuotes(primaryRows, now) : []),
+    [overview, primaryRows, now, online],
   );
-  const browsing = overview || ["watchlist", "heatmap", "market-rotation", "compare"].includes(route);
-  const backup =
-    online && browsing && displayed?.source && displayed.source !== venue(symbol)
-      ? displayed.source
-      : null;
-  const boardStatus = !online
-    ? "offline"
-    : backup && backupLive
-      ? "live"
-      : backup || (browsing && status === "offline" && rows.length > 0)
-        ? "delayed"
-        : status;
+  const execution = route === "paper-trading" || route === "risk-planner";
+  const boardStatus = execution ? status : marketStatus;
+  const backup = !execution && displayQuote?.source && displayQuote.source !== venue(symbol)
+    ? displayQuote.source
+    : null;
+  const healthLabels = { live: "Live", delayed: "Snapshot", connecting: "Connecting", offline: "Offline" };
+  const providers = SPOT_SOURCES.map((s) => s + " · " + healthLabels[venues[s]]);
+  const streaming = SPOT_SOURCES.filter((s) => venues[s] === "live");
+  const providerLabel = streaming.join(" · ");
   const quotes = useMemo(
     () => (online ? tickers.filter((t) => now - t.asOf < 30000) : undefined),
     [online, tickers, now],
@@ -640,12 +639,16 @@ export default function Dashboard({ children }: { children: ReactNode }) {
             <div className="toolbar-end">
               {feedActive&&<button
                 className={"connection " + boardStatus}
-                title="Market connection and settings"
+                title={providers.join("\n") + "\nView connection settings"}
+                aria-label={statusLabels[boardStatus] + " market data. " + providers.join(", ") + ". View connection settings"}
                 onClick={() => setModal("settings")}
               >
                 <i />
-                {backup ? backup : statusLabels[boardStatus]}
-                {visibleLag && !backup && lagMs !== null && boardStatus === "live" && (
+                {statusLabels[boardStatus]}
+                {boardStatus === "live" && !execution && streaming.length > 0 && (
+                  <span>{providerLabel}</span>
+                )}
+                {visibleLag && !backup && lagMs !== null && status === "live" && boardStatus === "live" && (
                   <span>{Math.round(lagMs)} ms</span>
                 )}
               </button>}
@@ -717,24 +720,27 @@ export default function Dashboard({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            {backup && overview && (
+            {backup && overview && boardStatus !== "offline" && (
               <div className="offline-note" role="status">
-                {symbol}/USDT on {backup}. Paper orders and alerts stay on {venue(symbol)}.
+                {symbol}/USDT is using {backup} while {venue(symbol)} is quiet. Paper orders and alerts still require {venue(symbol)}.
               </div>
             )}
             {feedActive&&boardStatus === "offline" && route !== "strategy-tester" && (
               <div className="offline-note">
-                Live quotes unavailable. Any visible prices may be out of date.
+                {execution
+                  ? "Waiting for a fresh " + symbol + "/USDT quote on " + venue(symbol) + "."
+                  : "Live quotes unavailable. Any visible prices may be out of date."}
                 <button className="link" onClick={retry}>
                   Reconnect
                 </button>
               </div>
             )}
             {feedActive&&boardStatus === "delayed" &&
-              !backup &&
               route !== "strategy-tester" && (
                 <div className="offline-note">
-                  Using periodic snapshots while the live stream reconnects.
+                  {execution
+                    ? "Waiting for the next live " + symbol + "/USDT update."
+                    : "Showing recent snapshots while live quotes reconnect."}
                 </div>
               )}
             {overview && (
@@ -750,7 +756,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                   <MarketChart
                     {...chartProps}
                     source={chartSource}
-                    quote={isFreshQuote(displayed, now) ? displayed : undefined}
+                    quote={displayQuote}
                   />
                   <Movers tickers={fresh} select={openOverviewChart} symbol={symbol} />
                 </div>
@@ -819,7 +825,8 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                 onInterval={setSignalMinutes}
                 watchlist={watchlist}
                 onChoose={inspectMarket}
-                {...{ symbol, quote, openSearch, toggle }}
+                {...{ symbol, openSearch, toggle }}
+                quote={displayQuote}
                 starred={watchlist.includes(symbol)}
                 view={viewChart}
               />
@@ -996,6 +1003,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
               <AccountPanel account={account} />
               <MarketPreferences
                 {...{ newsOn, setNewsOn, clockOn, setClockOn, visibleLag, setVisibleLag }}
+                providers={feedActive ? providers : undefined}
                 reconnect={feedActive ? () => {
                   retry();
                   setModal(null);

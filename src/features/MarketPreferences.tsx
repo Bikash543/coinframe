@@ -11,6 +11,7 @@ type Props = {
   visibleLag: boolean;
   setVisibleLag: (value: boolean) => void;
   reconnect?: () => void;
+  providers?: string[];
 };
 
 export default function MarketPreferences({
@@ -21,6 +22,7 @@ export default function MarketPreferences({
   visibleLag,
   setVisibleLag,
   reconnect,
+  providers,
 }: Props) {
   const settings = [
     [
@@ -54,6 +56,12 @@ export default function MarketPreferences({
           Restore defaults
         </button>
       </div>
+      {providers && (
+        <section aria-label="Spot connections">
+          <strong>Spot connections</strong>
+          {providers.map((item) => <small key={item}>{item}</small>)}
+        </section>
+      )}
       {settings.map(([label, hint, checked, change], i) => (
         <label key={label}>
           <span>

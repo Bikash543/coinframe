@@ -49,6 +49,14 @@ export type RadarBatch = {
   snapshot: string;
 };
 
+// Some exchanges need several seconds to publish the first trade in a
+// candle. Recheck unresolved markets promptly, then back off for quiet pairs.
+export function radarRefreshMs(batch: Pick<RadarBatch, "rows" | "time" | "issued">) {
+  const missing = batch.rows.some((row) => !row.asset.excluded && !row.read);
+  const elapsed = batch.issued - batch.time * 1000;
+  return missing && elapsed < 30000 ? 5000 : missing && elapsed < 90000 ? 9500 : 15000;
+}
+
 // A completed no-signal decision cannot change within its 5m candle.
 // Keep polling incomplete pages and backup venues so primary feeds recover.
 export function settledRadarPage(rows: RadarRow[], primary: (symbol: string) => SpotSource) {

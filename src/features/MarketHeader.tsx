@@ -41,7 +41,7 @@ export function MarketHeader({
           <span>
             <strong>{symbol}/USDT</strong>
             <small>
-              {coinNames[symbol]} · {venue(symbol)} spot
+              {coinNames[symbol]} · {quote?.source ?? venue(symbol)} spot
             </small>
           </span>
           <ChevronDown size={17} />
@@ -57,12 +57,16 @@ export function MarketHeader({
       </div>
       <div className="signal-stats">
         <div>
-          <small>Spot price</small>
+          <small>
+            {quote && now - quote.asOf > 15000
+              ? "Last price · " + Math.floor((now - quote.asOf) / 1000) + "s ago"
+              : quote?.snapshotOnly ? "Last price · snapshot" : "Spot price"}
+          </small>
           <b>
             <LiveSpotPrice
               symbol={symbol}
               quote={quote}
-              source={venue(symbol)}
+              source={quote?.source ?? venue(symbol)}
               feed={priceFeed}
               now={now}
             />

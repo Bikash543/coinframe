@@ -13,6 +13,7 @@ import { priorityFeed } from "./priorityFeed.mjs";
 const gate = "https://api.gateio.ws/api/v4/futures/usdt/";
 const coinLore = "https://api.coinlore.net/api/v2/";
 const minute = 60_000;
+const windowSize = 5 * minute;
 const periods = [5, 15, 60] as const;
 type Period = (typeof periods)[number];
 type Metric = Record<Period, number | null>;
@@ -31,6 +32,12 @@ function shared<T>(load: (key: string) => Promise<T | null>, ttl: number, bounda
     cache.set(key, entry);
     entry.result.then((data) => {
       if (data === null) entry.until = Math.min(entry.until, Date.now() + 30_000);
+      // The first response after a 5m close can still be the prior sample.
+      // Let the next scheduled retry see a recent publication. Catalogs,
+      // dominance and provider cooldowns retain their normal lifetimes.
+      if (boundary && now % windowSize < 20_000) {
+        entry.until = Math.min(entry.until, Date.now() + 5000);
+      }
     });
     return entry.result;
   };
@@ -258,7 +265,6 @@ function interestDigest(
 const directPairs = new Set(
   TRACKED.filter((s) => s !== "SHIB" && s !== "PEPE" && venue(s) === "Binance"),
 );
-const windowSize = 5 * minute;
 
 function openSamples(rows: unknown[], source: "Binance" | "Bybit", pair: string, cutoff: number) {
   const accepted = new Map<number, Observation>();

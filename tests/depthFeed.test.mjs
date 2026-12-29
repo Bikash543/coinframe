@@ -245,3 +245,15 @@ test("the selected book uses the combined channel and opens its own socket only 
   view.stop();
   channel.close();
 });
+
+test("a slightly fast snapshot clock cannot suppress the next live Binance book", async t => {
+  const view = setup(t);
+  view.tick(600);
+  view.requests[0].resolve(Response.json({ symbol: "BTC", time: Date.now() + 3500, ...frame(1) }));
+  await setImmediate();
+  assert.equal(view.latest.status, "delayed");
+  view.tick(1);
+  view.sockets[0].receive(frame(2));
+  assert.equal(view.latest.status, "live");
+  assert.equal(view.latest.book.bids[0][1], 2);
+});

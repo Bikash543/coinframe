@@ -453,6 +453,7 @@ function ScanResults({
                         className={styles.match}
                         title={
                           row.symbol +
+                          (row.spotSource ? " · " + row.spotSource + " spot" : "") +
                           " · RSI " +
                           row.rsi.toFixed(1) +
                           (row.oiSource ? " · " + row.oiSource + " OI" : "") +
@@ -465,6 +466,7 @@ function ScanResults({
                           " " +
                           side.toLowerCase() +
                           (risk ? " risk" : " signal") +
+                          (row.spotSource ? ", " + row.spotSource + " spot" : "") +
                           (row.strong || priceOnly ? ", " + rangeMove.toLowerCase() : "")
                         }
                         onClick={() => onChoose(row.symbol)}
@@ -473,6 +475,7 @@ function ScanResults({
                           <Coin symbol={row.symbol} size={21} />
                           <span>
                             <b>{row.symbol}</b>
+                            {row.spotSource && <small>{row.spotSource} spot</small>}
                             {(row.strong || priceOnly) && (
                               <small>{row.deepSweep ? "Deep sweep" : rangeMove}</small>
                             )}

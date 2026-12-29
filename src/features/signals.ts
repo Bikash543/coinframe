@@ -346,6 +346,7 @@ export type SignalMatch = {
   side: "Bullish" | "Bearish";
   priceChange: number;
   oiChange: number | null;
+  spotSource?: "Binance" | "Bybit" | "Gate";
   oiSource?: "Binance" | "Bybit" | "Gate";
   distance: number | null;
   rangeEvent: Analysis["rangeEvent"];

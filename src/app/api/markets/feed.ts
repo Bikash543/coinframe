@@ -260,10 +260,17 @@ export async function candles(
     .sort((a, b) => a.time - b.time);
 }
 
-export function unavailable() {
+export function unavailable(source?: SpotSource) {
+  const retry = source ? Math.ceil((unavailableUntil[source] - Date.now()) / 1000) : 15;
   return Response.json(
     { error: "Public market data is unavailable. Please retry shortly." },
-    { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "15" } },
+    {
+      status: 503,
+      headers: {
+        "Cache-Control": "no-store",
+        ...(retry > 0 ? { "Retry-After": String(retry) } : {}),
+      },
+    },
   );
 }
 

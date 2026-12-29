@@ -1,3 +1,4 @@
+import { publicTickers } from "./binancePublic";
 import {
   listed,
   preferredSpot,
@@ -10,8 +11,8 @@ import {
   type Ticker,
 } from "./market";
 
-// Only display data may be substituted. The execution, alert, depth and signal
-// paths keep receiving their usual exchange even if the chart switches venue.
+// Alternate tickers are for display only. Execution, alerts and order books
+// keep their own exchange even if the displayed chart changes venue.
 export function spotBook() {
   const records: Record<SpotSource, Map<string, Ticker>> = {
     Binance: new Map(),
@@ -32,9 +33,15 @@ export function spotBook() {
     },
     sequence: () => revision,
     choose(symbol: string, primary: Ticker | undefined, now: number) {
+      const rolling = records.Binance.get(symbol);
+      // A fresh trade always wins over display-only statistics.
+      const best = rolling && (!primary || (rolling.asOf > primary.asOf &&
+        now - primary.asOf > 15000 &&
+        (now - primary.asOf >= 60000 || Math.abs(rolling.price / primary.price - 1) <= 0.05)))
+        ? rolling : primary;
       return preferredSpot(
         now,
-        venue(symbol) === "Binance" ? primary : undefined,
+        venue(symbol) === "Binance" ? best : undefined,
         records.Bybit.get(symbol),
         venue(symbol) === "Gate" ? primary : records.Gate.get(symbol),
       );
@@ -46,6 +53,32 @@ export function spotBook() {
 }
 
 export type MarketStatus = "connecting" | "live" | "delayed" | "offline";
+
+// The watchlist and scanners span hundreds of pairs. Only a validated
+// update can mark a venue live. An open socket or a heartbeat isn't a quote.
+export type VenueStatus = Record<SpotSource, MarketStatus>;
+export function feedHealth(
+  now: number,
+  started: number,
+  online: boolean,
+  streams: Record<SpotSource, boolean>,
+  snapshots: Record<SpotSource, number>,
+) {
+  function state(source: SpotSource): MarketStatus {
+    if (!online) return "offline";
+    if (streams[source]) return "live";
+    const at = snapshots[source];
+    if (at > 0 && at <= now + 5000 && now - at < 30000) return "delayed";
+    return now - started < 9000 ? "connecting" : "offline";
+  }
+  const venues = { Binance: state("Binance"), Bybit: state("Bybit"), Gate: state("Gate") };
+  const values = Object.values(venues);
+  const status: MarketStatus = values.includes("live") ? "live"
+    : values.includes("delayed") ? "delayed"
+    : values.includes("connecting") ? "connecting" : "offline";
+  return { venues, status };
+}
+
 type SnapshotState = { busy: boolean; due: number; failures: number; last: number };
 const initial = (): SnapshotState => ({ busy: false, due: 0, failures: 0, last: 0 });
 export function spotSnapshots(
@@ -58,6 +91,7 @@ export function spotSnapshots(
     if (active.busy || signal.aborted || Date.now() < active.due) return;
     active.busy = true;
     let retry = 0;
+    let recover = source === "Binance";
     try {
       const res = await fetch(
         "/api/markets?kind=tickers&source=" + source + (all ? "" : "&subset=primary"),
@@ -67,10 +101,15 @@ export function spotSnapshots(
         },
       );
       if (!res.ok) {
-        const hint = Number(res.headers.get("retry-after"));
-        if (Number.isFinite(hint) && hint > 0) retry = hint * 1000;
+        const hint = res.headers.get("Retry-After");
+        recover = recover && !hint && res.status >= 500;
+        if (hint) {
+          const ms = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+          if (Number.isFinite(ms) && ms > 0) retry = ms;
+        }
         throw new Error("Spot snapshot unavailable");
       }
+      recover = false;
       const data = await res.json();
       if (signal.aborted) return;
       const now = Date.now();
@@ -89,6 +128,17 @@ export function spotSnapshots(
       receive(source, quotes);
     } catch {
       if (signal.aborted) return;
+      if (recover) {
+        const rows = await publicTickers(signal).catch(() => []);
+        if (signal.aborted) return;
+        if (rows.length) {
+          active.last = Date.now();
+          active.failures = 0;
+          active.due = active.last + 4800;
+          receive(source, rows);
+          return;
+        }
+      }
       active.due =
         Date.now() +
         Math.max(
@@ -112,14 +162,19 @@ export function spotSnapshots(
       bybitUp: boolean,
       selected: string,
       urgent = false,
+      quiet = false,
     ) {
       const needBackup = !binanceUp && now - state.Binance.last > 9000;
-      const bybitNeeded = needBackup || (venue(selected) === "Gate" && listed(selected, "Bybit"));
+      const standby = quiet && venue(selected) === "Binance";
+      const bybitNeeded = needBackup || ((quiet || venue(selected) === "Gate") && listed(selected, "Bybit"));
+      const gateNeeded = needBackup || (standby && listed(selected, "Gate") && (!bybitUp || !listed(selected, "Bybit")));
       if (urgent || now - state.Binance.last > (binanceUp ? 38000 : 4800)) void pull("Binance", true);
-      if (urgent || now - state.Bybit.last > (bybitUp ? 28000 : bybitNeeded ? 5200 : 12500))
-        void pull("Bybit", needBackup);
-      if (urgent || now - state.Gate.last > (needBackup ? 6300 : gateUp ? 36000 : 6000))
-        void pull("Gate", needBackup);
+      // The Bybit socket already covers its assigned markets. A backup
+      // HTTP outage must not keep generating requests on a healthy stream.
+      if (urgent || ((!bybitUp || needBackup) && now - state.Bybit.last > (bybitNeeded ? 5200 : 12500)))
+        void pull("Bybit", needBackup || (standby && listed(selected, "Bybit")));
+      if (urgent || now - state.Gate.last > (gateNeeded ? 6300 : gateUp ? 36000 : 6000))
+        void pull("Gate", gateNeeded);
     },
   };
 }

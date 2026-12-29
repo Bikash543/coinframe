@@ -5,6 +5,7 @@ import { test } from "node:test";
 const market = new URL("../src/lib/market.ts", import.meta.url).href;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === "./binancePublic") return next("./binancePublic.ts", context);
     if (specifier === "@/lib/market" || specifier === "./market") return next(market, context);
     if (specifier === "@/lib/signalSources")
       return next(new URL("../src/lib/signalSources.ts", import.meta.url).href, context);
@@ -21,6 +22,7 @@ const { tickers, candles } = await import("../src/app/api/markets/feed.ts");
 const { createCurrentPrice } = await import("../src/lib/currentPrice.ts");
 const { createChartCache } = await import("../src/lib/chartCache.ts");
 const { priorityFeed } = await import("../src/lib/priorityFeed.mjs");
+const { publicCandles, requestCandles } = await import("../src/lib/binancePublic.ts");
 hooks.deregister();
 
 const end = Date.UTC(2026, 11, 24, 12, 0, 1);
@@ -484,4 +486,81 @@ test("a stream patch survives rapid chart switches without renewing the REST fre
   cache.revise("Binance", "BTC", 5, cached, latest);
   assert.equal(cache.get("Binance", "BTC", 5, end + 3800).at(-1).volume, 28);
   assert.equal(cache.get("Binance", "BTC", 5, end + 49000), undefined);
+});
+
+test("a failed ticker gateway can recover only fresh, known Binance symbols", async t => {
+  t.mock.method(Date, "now", () => end);
+  const received = [];
+  const controller = new AbortController();
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).startsWith("/api/")) return new Response(null, { status: 503 });
+    assert.equal(url, "https://data-api.binance.vision/api/v3/ticker/24hr?type=MINI");
+    assert.equal(options.credentials, "omit");
+    return Response.json([binance(), binance("ETH", end - 95000), binance("BADPAIR"), null]);
+  });
+  spotSnapshots((source, rows) => received.push([source, rows.map(r => r.symbol)]), controller.signal).start();
+  await settle();
+  controller.abort();
+  assert.deepEqual(received, [["Binance", ["BTC"]]]);
+});
+
+test("direct chart recovery requires a contiguous current Binance window and respects access limits", async t => {
+  t.mock.method(Date, "now", () => end);
+  const signal = new AbortController().signal;
+  let status = 503, retry = false, requests = 0;
+  const span = 300000;
+  const current = Math.floor(end / span) * span;
+  const bars = Array.from({ length: 4 }, (_, i) => {
+    const ms = current - (3 - i) * span;
+    return [ms, "99", "102", "97", "100", "42", ms + span - 1];
+  });
+  let body = bars;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url).startsWith("/api/"))
+      return new Response(null, { status, headers: retry ? { "Retry-After": "10" } : {} });
+    requests++;
+    assert.equal(url, "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=4");
+    return Response.json(body);
+  });
+  const read = () => requestCandles("kind=candles&symbol=BTC", "Binance", "BTC", 5, 4, signal);
+  assert.deepEqual((await read()).map(r => r.closed), [true, true, true, false]);
+  retry = true;
+  assert.equal(await read(), undefined);
+  retry = false;
+  for (status of [403, 418, 429, 451]) assert.equal(await read(), undefined);
+  assert.equal(requests, 1);
+  for (body of [bars.slice(1), [bars[0], bars[2], bars[2], bars[3]], bars.map(r => [r[0] - span, ...r.slice(1, 6), r[6] - span]),
+    bars.map(r => [...r.slice(0, 6), r[6] + 1])]) {
+    assert.equal(await publicCandles("BTC", 5, 4, signal), undefined);
+  }
+  assert.equal(requests, 5);
+});
+
+test("a healthy Bybit stream avoids repeated failed HTTP pulls, then falls back after loss", async t => {
+  let now = end;
+  let hits = 0;
+  const signal = new AbortController().signal;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async path => {
+    const source = new URL(path, "http://local.test").searchParams.get("source");
+    if (source === "Bybit") {
+      hits++;
+      return new Response(null, { status: 503, headers: { "Retry-After": "60" } });
+    }
+    return Response.json({ tickers: [{ ...quote(source), asOf: now }] });
+  });
+  const snapshots = spotSnapshots(() => {}, signal);
+  snapshots.start();
+  await settle();
+  now += 30_000;
+  snapshots.update(now, true, true, false, "BTC");
+  await settle();
+  assert.equal(hits, 1, "honor 60s server cooldown");
+  now += 31_000;
+  snapshots.update(now, true, true, true, "BTC");
+  await settle();
+  assert.equal(hits, 1, "healthy WebSocket needs no additional HTTP request");
+  snapshots.update(now, true, true, false, "BTC");
+  await settle();
+  assert.equal(hits, 2, "HTTP recovers when the socket stalls");
 });

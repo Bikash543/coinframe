@@ -7,6 +7,7 @@ import { scalpEndpoint, STEP, touched, type Outcome } from "@/lib/scalp";
 import {
   PAGE_SIZE,
   RANK_TTL,
+  radarRefreshMs,
   reusableRadarPage,
   settledRadarPage,
   type RadarBatch,
@@ -63,16 +64,23 @@ export function useRadar(now: number) {
         for (const p of ready) last.set(p.page, p);
         if (ready.length) setPages(ready);
       }
+      // Avoid refetching a valid setup page just because a different page
+      // still needs its first trade. Never reuse across a close or rank set.
+      const dueAt = (page: RadarBatch) => Math.min(
+        page.asOf + RANK_TTL - 20000,
+        reusableRadarPage(page, time, at, venue) ? (time + STEP) * 1000 + 950
+          : page.issued + radarRefreshMs(page) + 500,
+      );
       const queue = Array.from({ length: pageCount }, (_, i) => i).filter((page) => {
         const prev = last.get(page);
-        return force || !prev || !reusableRadarPage(prev, time, at, venue);
+        return force || !prev || prev.time !== time || at >= dueAt(prev);
       });
       if (!queue.length) {
         setLoading(false);
         setFailures(0);
         const refreshAt = Math.min(
           (time + STEP) * 1000 + 950,
-          ...Array.from(last.values(), (p) => p.asOf + RANK_TTL - 20000),
+          ...Array.from(last.values(), dueAt),
         );
         timer = window.setTimeout(() => void refresh(), Math.max(500, refreshAt - Date.now()));
         return;
@@ -87,9 +95,12 @@ export function useRadar(now: number) {
             if (signal.aborted) return;
             if (
               batch.page !== page ||
+              !Number.isSafeInteger(batch.asOf) || batch.asOf > Date.now() + 5000 ||
+              !Number.isSafeInteger(batch.issued) ||
               batch.time !== current(Date.now()) ||
               Date.now() - batch.asOf >= RANK_TTL ||
               batch.rows.length !== PAGE_SIZE ||
+              batch.issued < batch.time * 1000 || batch.issued > Date.now() + 5000 ||
               Date.now() - batch.issued > rollover
             )
               throw Error("Expired batch");
@@ -118,10 +129,9 @@ export function useRadar(now: number) {
       setLoading(false);
       setFailures(failed);
       const until = (time + STEP) * 1000 - Date.now() + 950;
-      timer = window.setTimeout(
-        () => void refresh(),
-        Math.max(500, Math.min(until, failed ? 9000 : last.size < pageCount ? 500 : 16500)),
-      );
+      const next = Math.min(...Array.from(last.values(), dueAt)) - Date.now();
+      const delay = failed ? 9000 : last.size < pageCount ? 1500 : Math.max(2500, next);
+      timer = window.setTimeout(() => void refresh(), Math.max(500, Math.min(until, delay)));
     }
     const resume = () => void refresh(true);
     const begin = window.setTimeout(() => void refresh(attempt > 0), 0);
@@ -226,6 +236,7 @@ export function useTouches(rows: RadarRow[], tickers: Ticker[], time: number, no
     const q = quotes.get(row.asset.symbol);
     const last =
       q &&
+      !q.snapshotOnly &&
       (q.source ?? venue(q.symbol)) === row.exchange &&
       q.asOf >= time * 1000 &&
       q.asOf <= now + 5000 &&
