@@ -1,3 +1,4 @@
+import { bybitRetryAt, bybitTickers } from "./bybitPublic";
 import { publicTickers } from "./binancePublic";
 import {
   listed,
@@ -32,13 +33,29 @@ export function spotBook() {
       return true;
     },
     sequence: () => revision,
-    choose(symbol: string, primary: Ticker | undefined, now: number) {
+    choose(
+      symbol: string, primary: Ticker | undefined, now: number,
+      liveBackup?: { Bybit: boolean; Gate: boolean },
+    ) {
       const rolling = records.Binance.get(symbol);
       // A fresh trade always wins over display-only statistics.
       const best = rolling && (!primary || (rolling.asOf > primary.asOf &&
         now - primary.asOf > 15000 &&
         (now - primary.asOf >= 60000 || Math.abs(rolling.price / primary.price - 1) <= 0.05)))
         ? rolling : primary;
+      // After a confirmed disconnect a repeating REST snapshot must not
+      // displace a streaming backup. Keep the primary as an identity check,
+      // and never let this display preference affect paper orders.
+      if (liveBackup && venue(symbol) === "Binance") {
+        for (const source of ["Bybit", "Gate"] as const) {
+          const row = records[source].get(symbol);
+          if (!liveBackup[source] || !row || now - row.asOf > 3000 ||
+              stream.get(source + ":" + symbol) !== row.asOf) continue;
+          if (best && now - best.asOf < 60000 && (row.asOf < best.asOf - 1500 ||
+              Math.abs(row.price / best.price - 1) > 0.05)) continue;
+          return row;
+        }
+      }
       return preferredSpot(
         now,
         venue(symbol) === "Binance" ? best : undefined,
@@ -93,6 +110,19 @@ export function spotSnapshots(
     let retry = 0;
     let recover = source === "Binance";
     try {
+      if (source === "Bybit") {
+        const rows = await bybitTickers(signal);
+        if (signal.aborted) return;
+        if (!rows.length) {
+          retry = bybitRetryAt() - Date.now();
+          throw new Error("Missing Bybit snapshot");
+        }
+        active.last = Date.now();
+        active.failures = 0;
+        active.due = active.last + 2400;
+        receive(source, rows);
+        return;
+      }
       const res = await fetch(
         "/api/markets?kind=tickers&source=" + source + (all ? "" : "&subset=primary"),
         {
@@ -171,7 +201,7 @@ export function spotSnapshots(
       if (urgent || now - state.Binance.last > (binanceUp ? 38000 : 4800)) void pull("Binance", true);
       // The Bybit socket already covers its assigned markets. A backup
       // HTTP outage must not keep generating requests on a healthy stream.
-      if (urgent || ((!bybitUp || needBackup) && now - state.Bybit.last > (bybitNeeded ? 5200 : 12500)))
+      if (urgent || ((!bybitUp || needBackup) && now - state.Bybit.last > (bybitNeeded ? 3500 : 10000)))
         void pull("Bybit", needBackup || (standby && listed(selected, "Bybit")));
       if (urgent || now - state.Gate.last > (gateNeeded ? 6300 : gateUp ? 36000 : 6000))
         void pull("Gate", gateNeeded);
@@ -181,22 +211,37 @@ export function spotSnapshots(
 
 // Open a public Bybit socket for the active backup and useful coverage only.
 // Avoid subscribing hundreds of symbols when Binance is healthy.
-export function bybitStream(receive: (quote: Ticker) => void) {
+export function bybitStream(receive: (quote: Ticker, receipt: number) => void, onDisconnect?: () => void) {
   let socket: WebSocket | undefined,
     nextTry = 0,
     failures = 0,
     pingAt = 0,
     lastData = 0;
   let desired: string[] = [];
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
   const current = new Set<string>();
+  const newest = new Map<string, number>();
   function close(failed = false) {
+    clearTimeout(reconnect);
     const prior = socket;
     socket = undefined;
     current.clear();
+    newest.clear();
     lastData = 0;
-    if (failed)
-      nextTry = Date.now() + Math.min(90000, 5000 * 2 ** Math.min(5, failures++)) + Math.random() * 600;
+    if (prior) onDisconnect?.();
     prior?.close();
+    if (failed) {
+      // A short interruption can recover immediately, without waiting for
+      // the next 1.5s board poll. Persistent failures still back off.
+      const wait = Math.min(90000, 500 * 2 ** Math.min(8, failures++)) + Math.random() * 250;
+      nextTry = Date.now() + wait;
+      reconnect = setTimeout(() => {
+        if (!socket && desired.length) update(desired, Date.now());
+      }, Math.ceil(wait));
+    } else {
+      desired = [];
+      nextTry = 0;
+    }
   }
   function messages(op: "subscribe" | "unsubscribe", symbols: string[]) {
     for (let i = 0; i < symbols.length; i += 10)
@@ -218,66 +263,70 @@ export function bybitStream(receive: (quote: Ticker) => void) {
     current.clear();
     for (const symbol of desired) current.add(symbol);
   }
-  return {
-    fresh: (now: number) => !!lastData && now - lastData < 9000,
-    close,
-    update(symbols: string[], now: number) {
-      desired = [...new Set(symbols)].filter((s) => listed(s, "Bybit"));
-      if (!desired.length || navigator.onLine === false) {
-        if (socket) close();
-        return;
-      }
-      if (socket) {
-        if (now - (lastData || pingAt) > 12500) {
-          close(true);
-          return;
-        }
-        if (socket.readyState === WebSocket.OPEN && now - pingAt >= 19000) {
-          socket.send(JSON.stringify({ op: "ping" }));
-          pingAt = now;
-        }
-        apply();
-        return;
-      }
-      if (now < nextTry) return;
-      pingAt = now;
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket("wss://stream.bybit.com/v5/public/spot");
-      } catch {
+  function update(symbols: string[], now: number) {
+    desired = [...new Set(symbols)].filter((s) => listed(s, "Bybit"));
+    if (!desired.length || navigator.onLine === false) {
+      close();
+      return;
+    }
+    if (socket) {
+      if (now - (lastData || pingAt) > (lastData ? 10500 : 4200)) {
         close(true);
         return;
       }
-      socket = ws;
-      ws.onopen = () => {
-        if (socket === ws) apply();
-      };
-      ws.onclose = ws.onerror = () => {
-        if (socket === ws) close(true);
-      };
-      ws.onmessage = (e) => {
-        if (socket !== ws) return;
-        let msg: unknown;
-        try {
-          msg = JSON.parse(e.data);
-        } catch {
-          return;
-        }
-        if (!isRow(msg) || msg.type !== "snapshot") return;
-        const tick = sourceTicker("Bybit", msg.data, Number(msg.ts));
-        const at = Date.now();
-        if (
-          tick &&
-          msg.topic === "tickers." + tick.symbol + "USDT" &&
-          current.has(tick.symbol) &&
-          validSpot(tick, "Bybit", at) &&
-          at - tick.asOf <= 10000
-        ) {
-          lastData = at;
-          failures = 0;
-          receive(tick);
-        }
-      };
-    },
+      if (socket.readyState === WebSocket.OPEN && now - pingAt >= 19000) {
+        socket.send(JSON.stringify({ op: "ping" }));
+        pingAt = now;
+      }
+      apply();
+      return;
+    }
+    if (now < nextTry) return;
+    clearTimeout(reconnect);
+    pingAt = now;
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket("wss://stream.bybit.com/v5/public/spot");
+    } catch {
+      close(true);
+      return;
+    }
+    socket = ws;
+    ws.onopen = () => {
+      if (socket === ws) apply();
+    };
+    ws.onclose = ws.onerror = () => {
+      if (socket === ws) close(true);
+    };
+    ws.onmessage = (e) => {
+      if (socket !== ws) return;
+      const at = Date.now();
+      let msg: unknown;
+      try {
+        msg = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      if (!isRow(msg) || msg.type !== "snapshot") return;
+      const tick = sourceTicker("Bybit", msg.data, Number(msg.ts));
+      if (
+        tick &&
+        msg.topic === "tickers." + tick.symbol + "USDT" &&
+        current.has(tick.symbol) &&
+        validSpot(tick, "Bybit", at) &&
+        tick.asOf > (newest.get(tick.symbol) ?? 0) &&
+        at - tick.asOf <= 9000
+      ) {
+        newest.set(tick.symbol, tick.asOf);
+        lastData = at;
+        failures = 0;
+        receive(tick, at);
+      }
+    };
+  }
+  return {
+    fresh: (now: number) => !!lastData && now - lastData < 9000,
+    close: () => close(),
+    update,
   };
 }

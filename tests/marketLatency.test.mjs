@@ -5,7 +5,7 @@ import { test } from "node:test";
 const market = new URL("../src/lib/market.ts", import.meta.url).href;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "./binancePublic") return next("./binancePublic.ts", context);
+    if (["./binancePublic", "./bybitPublic"].includes(specifier)) return next(specifier + ".ts", context);
     if (specifier === "@/lib/market" || specifier === "./market") return next(market, context);
     if (specifier === "@/lib/signalSources")
       return next(new URL("../src/lib/signalSources.ts", import.meta.url).href, context);
@@ -22,6 +22,7 @@ const { tickers, candles } = await import("../src/app/api/markets/feed.ts");
 const { createCurrentPrice } = await import("../src/lib/currentPrice.ts");
 const { createChartCache } = await import("../src/lib/chartCache.ts");
 const { priorityFeed } = await import("../src/lib/priorityFeed.mjs");
+const { bybitInterest, bybitTickers, bybitCandles } = await import("../src/lib/bybitPublic.ts");
 const { publicCandles, requestCandles } = await import("../src/lib/binancePublic.ts");
 hooks.deregister();
 
@@ -259,8 +260,12 @@ test("a slowed primary response does not delay snapshot publication and stop can
     calls = [];
   const hold = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", async (path) => {
-    const source = new URL(path, "http://example.test").searchParams.get("source");
+    const url = new URL(path, "http://example.test");
+    const source = url.searchParams.get("source");
     calls.push(source);
+    if (url.hostname === "api.bytick.com") {
+      return snapshot({ retCode: 0, time: now, result: { category: "spot", list: [bybit(), bybit("INVALID")] } });
+    }
     if (source === "Binance") await hold.promise;
     if (source === "Gate") return new Response(null, { status: 429, headers: { "retry-after": "90" } });
     return snapshot({ tickers: [quote(source), quote("Binance", 42, 91000)] });
@@ -322,7 +327,7 @@ test("Bybit backup subscribes only eligible groups of ten and ignores stale or u
   channel.update(desired, end + 500);
   assert.equal(socket.messages.length, 3);
   const tick = { topic: "tickers.BTCUSDT", type: "snapshot", ts: end, data: bybit() };
-  for (const item of [{ ...tick, ts: end - 12000 }, { ...tick, topic: "tickers.ETHUSDT" }, tick])
+  for (const item of [{ ...tick, ts: end - 12000 }, { ...tick, topic: "tickers.ETHUSDT" }, tick, tick, {...tick,ts:end-100}])
     socket.onmessage({ data: JSON.stringify(item) });
   assert.equal(rows.length, 1);
   channel.close();
@@ -542,8 +547,9 @@ test("a healthy Bybit stream avoids repeated failed HTTP pulls, then falls back 
   const signal = new AbortController().signal;
   t.mock.method(Date, "now", () => now);
   t.mock.method(globalThis, "fetch", async path => {
-    const source = new URL(path, "http://local.test").searchParams.get("source");
-    if (source === "Bybit") {
+    const url = new URL(path, "http://local.test");
+    const source = url.searchParams.get("source");
+    if (url.hostname === "api.bytick.com") {
       hits++;
       return new Response(null, { status: 503, headers: { "Retry-After": "60" } });
     }
@@ -563,4 +569,119 @@ test("a healthy Bybit stream avoids repeated failed HTTP pulls, then falls back 
   snapshots.update(now, true, true, false, "BTC");
   await settle();
   assert.equal(hits, 2, "HTTP recovers when the socket stalls");
+});
+
+test("Bybit uses public V5 snapshots without a server relay and rejects stale or mismatched data", async (t) => {
+  const now = Date.UTC(2026, 11, 29, 15, 10, 5);
+  const signal = new AbortController().signal;
+  t.mock.method(Date, "now", () => now);
+  let body = {
+    time: now,
+    retCode: 0,
+    result: { category: "spot", list: [bybit(), bybit("NOTALISTEDPAIR"), bybit("BTC")] },
+  };
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push([url, init]);
+    return Response.json(body);
+  });
+  const quotes = await bybitTickers(signal);
+  assert.equal(quotes.length, 1);
+  assert.equal(quotes[0].source, "Bybit");
+  assert.equal(quotes[0].asOf, now);
+  assert.equal(seen[0][0], "https://api.bytick.com/v5/market/tickers?category=spot");
+  assert.equal(seen[0][1].credentials, "omit");
+  assert.equal(seen[0][1].redirect, "error");
+  assert.equal(seen[0][1].referrerPolicy, "no-referrer");
+  body.result.category = "linear";
+  assert.deepEqual(await bybitTickers(signal), []);
+  body.result.category = "spot";
+  body.time -= 16000;
+  assert.deepEqual(await bybitTickers(signal), []);
+  body.time = now + 5001;
+  assert.deepEqual(await bybitTickers(signal), []);
+  const current = Math.floor(now / 300000) * 300000;
+  const list = Array.from({ length: 4 }, (_, i) => [current - 300000 * i, 100, 101, 98, 99, "1", "99"]);
+  body = { time: now, retCode: 0, result: { category: "spot", symbol: "BTCUSDT", list } };
+  const bars = await requestCandles("kind=candles", "Bybit", "BTC", 5, 4, signal);
+  assert.equal(
+    seen.at(-1)[0],
+    "https://api.bytick.com/v5/market/kline?category=spot&symbol=BTCUSDT&interval=5&limit=4",
+  );
+  assert.deepEqual(
+    bars.map((b) => b.closed),
+    [true, true, true, false],
+  );
+  assert.equal(bars[0].time, (current - 900000) / 1000);
+  assert.equal(await bybitCandles("ETH", 5, 4, signal), undefined);
+  list[1][0] -= 300000;
+  assert.equal(await bybitCandles("BTC", 5, 4, signal), undefined);
+  const count = seen.length;
+  assert.equal(await bybitCandles("BTC&interval=1", 5, 4, signal), undefined);
+  assert.equal(await bybitCandles("ETH", 90, 4, signal), undefined);
+  assert.equal(await bybitCandles("BTC", 5, 1024, signal), undefined);
+  assert.equal(seen.length, count);
+});
+
+test("Bybit cooldown covers quotes, candles and OI without retrying via another host", async (t) => {
+  let now = Date.UTC(2026, 11, 29, 16);
+  t.mock.method(Date, "now", () => now);
+  const signal = new AbortController().signal;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    if (calls.length === 1) return new Response(null, { status: 403 });
+    if (calls.length === 2) return new Response(null, { status: 429, headers: { "Retry-After": "105" } });
+    if (calls.length === 3) return Response.json({ retCode: 10006, time: now });
+    return Response.json({ retCode: 0, time: now, result: { category: "spot", list: [bybit()] } });
+  });
+  assert.deepEqual(await bybitTickers(signal), []);
+  now += 599999;
+  assert.equal(await bybitCandles("BTC", 5, 4, signal), undefined);
+  assert.equal(await bybitInterest("BTC", signal), null);
+  assert.equal(calls.length, 1);
+  now++;
+  await bybitTickers(signal);
+  now += 104999;
+  await bybitTickers(signal);
+  assert.equal(calls.length, 2);
+  now++;
+  await bybitTickers(signal);
+  now += 59999;
+  await bybitTickers(signal);
+  assert.equal(calls.length, 3);
+  now++;
+  assert.equal((await bybitTickers(signal))[0].source, "Bybit");
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every((url) => new URL(url).host === "api.bytick.com"));
+});
+
+test("a blocked function region skips both Bybit origins, and one denial stops all V5 reads", async (t) => {
+  let now = Date.UTC(2026, 11, 30, 11);
+  t.mock.method(Date, "now", () => now);
+  const env = process.env.AWS_REGION;
+  t.after(() => {
+    if (env === undefined) delete process.env.AWS_REGION;
+    else process.env.AWS_REGION = env;
+  });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return new Response(null, { status: 403, headers: { "Retry-After": "60" } });
+  });
+  for (const region of ["us-east-2", "cn-north-1"]) {
+    process.env.AWS_REGION = region;
+    await assert.rejects(tickers("Bybit"));
+  }
+  assert.equal(calls.length, 0);
+  process.env.AWS_REGION = "ap-south-1";
+  await assert.rejects(tickers("Bybit"));
+  assert.equal(calls.length, 1);
+  now += 599999;
+  await assert.rejects(tickers("Bybit"));
+  await bybitInterest("BTC", new AbortController().signal);
+  assert.equal(calls.length, 1);
+  now++;
+  await assert.rejects(tickers("Bybit"));
+  assert.equal(calls.length, 2);
 });

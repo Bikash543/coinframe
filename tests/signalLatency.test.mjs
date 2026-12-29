@@ -5,6 +5,8 @@ import { test } from "node:test";
 const market = new URL("../src/lib/market.ts", import.meta.url).href;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === "./bybitPublic") return next(specifier + ".ts", context);
+    if (specifier === "@/lib/bybitPublic") return next(new URL("../src/lib/bybitPublic.ts", import.meta.url).href, context);
     if (specifier === "@/lib/market" || specifier === "./market") return next(market, context);
     if (specifier === "@/lib/binancePublic")
       return next(new URL("../src/lib/binancePublic.ts", import.meta.url).href, context);
@@ -19,6 +21,7 @@ const hooks = registerHooks({
   },
 });
 
+const { bybitInterest } = await import("../src/lib/bybitPublic.ts");
 const { preferredInterest } = await import("../src/lib/signalSources.ts");
 const { GET } = await import("../src/app/api/signals/route.ts");
 const { signalFeed } = await import("../src/features/signalFeed.ts");
@@ -153,6 +156,11 @@ function candlesticks(n, now, symbol = "BTC") {
   };
 }
 
+function bybitKlines(data, at) {
+  const list = data.candles.map(b => [String(b.time * 1000), b.open, b.high, b.low, b.close, "150", "1650"]).reverse();
+  return response({ retCode: 0, time: at, result: { category: "spot", symbol: data.symbol + "USDT", list } }, at);
+}
+
 test("an unresolved dominance request cannot delay completed price and OI analysis", async (t) => {
   t.mock.method(Date, "now", () => end);
   const late = Promise.withResolvers(),
@@ -186,7 +194,7 @@ test("only complete closed bars can be reused and only until their own next clos
   const periods = [];
   t.mock.method(globalThis, "fetch", async (url) => {
     if (url.includes("dominance")) return response({ dominance: { btc: 57, usdt: 6, asOf: now } });
-    if (url.includes("part=oi")) return response({ symbol: "BTC", oi: null });
+    if (url.includes("part=oi") || url.includes("/open-interest?")) return response({ symbol: "BTC", oi: null });
     const n = Number(new URL(url, "http://localhost").searchParams.get("interval"));
     periods.push(n);
     const bars = candlesticks(n, now);
@@ -296,7 +304,7 @@ test("Signal borrows a matching verified chart tail and excludes live prices", a
   t.mock.method(globalThis, "fetch", async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
     const symbol = params.get("symbol");
-    if (params.get("part")) return response({ symbol, oi: null, dominance: null });
+    if (params.get("part") || url.includes("/open-interest?")) return response({ symbol, oi: null, dominance: null });
     const interval = Number(params.get("interval"));
     calls.push(interval);
     return response(candlesticks(interval, now, symbol));
@@ -336,11 +344,11 @@ test("a normal Signal refresh fetches only four candles for a new interval and v
   t.mock.method(Date, "now", () => now);
   t.mock.method(globalThis, "fetch", async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
-    if (params.get("part")) return response({ symbol: "BTC", oi: null, dominance: null }, now);
+    if (params.get("part") || url.includes("/open-interest?")) return response({ symbol: "BTC", oi: null, dominance: null }, now);
     const direct = url.startsWith("https://data-api.binance.vision/");
     const n = direct ? Number.parseInt(params.get("interval"), 10) : Number(params.get("interval"));
     const limit = Number(params.get("limit"));
-    const provider = direct ? "public" : params.get("source");
+    const provider = direct ? "public" : url.includes("api.bytick.com") ? "Bybit" : params.get("source");
     calls.push(provider ? [n, limit, provider] : [n, limit]);
     const item = candlesticks(n, now);
     item.candles = item.candles.slice(-limit);
@@ -422,15 +430,16 @@ test("Signal recovers a dropped five-minute response with one coherent venue and
   t.mock.method(globalThis, "fetch", async (path) => {
     const url = new URL(path, "https://test.invalid/");
     const p = url.searchParams;
-    if (p.get("part")) return response({ symbol: "BTC" });
-    const source = p.get("source") || "Binance";
+    if (p.get("part") || url.pathname.endsWith("/open-interest")) return response({ symbol: "BTC" });
+    const source = url.hostname === "api.bytick.com" ? "Bybit" : p.get("source") || "Binance";
     const n = Number(p.get("interval"));
     calls.push([source, n]);
     if (!restored && source === "Binance" && n === 5)
       return new Response(null, { status: 503, headers: { "Retry-After": "60" } });
     const bars = candlesticks(n, end);
+    if (source === "Bybit") return bybitKlines(bars, end);
     bars.source = source;
-    for (const b of bars.candles) b.volume = source === "Binance" ? 100 : 150;
+    for (const b of bars.candles) b.volume = 100;
     return response(bars);
   });
   const load = signalFeed();
@@ -458,14 +467,14 @@ test("a partial backup or a mismatched source cannot fill a missing Signal windo
   t.mock.method(Date, "now", () => end);
   t.mock.method(globalThis, "fetch", async (path) => {
     const p = new URL(path, "https://test.invalid/").searchParams;
-    if (p.get("part")) return response({ symbol: "BTC" });
-    const source = p.get("source") || "Binance";
+    if (p.get("part") || path.includes("/open-interest")) return response({ symbol: "BTC" });
+    const source = path.includes("api.bytick.com") ? "Bybit" : p.get("source") || "Binance";
     const n = Number(p.get("interval"));
     const item = candlesticks(n, end);
     if (source === "Binance" && n === 15) return new Response(null, { status: 429 });
     if (source === "Bybit") {
-      item.source = source;
-      if (n === 5) item.candles[50].closed = false;
+      if (n === 5) item.candles.splice(50, 1);
+      return bybitKlines(item, end);
     }
     // The Gate request gets a mismatched, untrusted response.
     return response(item);
@@ -496,4 +505,68 @@ test("a just-closed interest sample can refresh on the next retry instead of sta
   assert.equal(fresh.closedAt[5], boundary);
   assert.equal(fresh.source, "Binance");
   assert.equal(primary, 2);
+});
+
+test("Signal handles Bybit lot rounding at exact closes but rejects contradictory or unscaled contracts", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const calls = [];
+  let inconsistent = false;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.test");
+    const p = url.searchParams;
+    if (p.get("part")) return response({ symbol: "BTC", oi: null, dominance: null });
+    if (url.pathname === "/v5/market/open-interest") {
+      calls.push(url.host);
+      const data = bybit(p.get("symbol"));
+      const row = data.result.list[0];
+      row.openInterest = "65940.07100000";
+      row.singleOpenInterest = inconsistent ? "32970.037" : "32970.036";
+      return response(data);
+    }
+    return response(candlesticks(Number(p.get("interval")), end));
+  });
+  const gather = async () => {
+    let state;
+    await signalFeed()("BTC", "Binance", new AbortController().signal, (s) => {
+      state = s;
+    });
+    return state.context.oi;
+  };
+  const first = await gather();
+  assert.equal(first.source, "Bybit");
+  assert.equal(first.contract, "BTCUSDT");
+  assert.equal(first.value, 65940.071 / 2);
+  assert.deepEqual(Object.values(first.closedAt), [boundary, boundary, boundary]);
+  inconsistent = true;
+  const second = await gather();
+  assert.ok(!second || Object.values(second.closedAt).every((c) => c === null));
+  assert.equal(await bybitInterest("SHIB", new AbortController().signal), null);
+  assert.deepEqual(calls, ["api.bytick.com", "api.bytick.com"]);
+});
+
+test("a slow regional open interest response cannot hold up a complete browser feed or replace it later", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const late = Promise.withResolvers();
+  let request;
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const url = new URL(path, "https://test.invalid");
+    if (url.searchParams.get("part") === "oi") {
+      request = init.signal;
+      return late.promise;
+    }
+    if (url.pathname === "/v5/market/open-interest") return response(bybit());
+    if (url.searchParams.get("part") === "dominance") return response({ dominance: null });
+    return response(candlesticks(Number(url.searchParams.get("interval")), end));
+  });
+  const events = [];
+  try {
+    await signalFeed()("BTC", "Binance", new AbortController().signal, (s) => events.push(s));
+    assert.equal(events.at(-1).context.oi?.source, "Bybit");
+    assert.equal(events.at(-1).loadingOI, false);
+    assert.equal(request.aborted, true);
+  } finally {
+    late.resolve(response({ symbol: "BTC", oi: { source: "Gate" } }));
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(events.at(-1).context.oi?.source, "Bybit");
 });

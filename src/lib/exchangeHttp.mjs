@@ -21,6 +21,12 @@ const useDefault = !!(
   process.env.NODE_USE_ENV_PROXY === "1"
 );
 
+// Known restricted function regions cannot serve Bybit V5 public data.
+// Avoid a guaranteed 403 and let the other eligible providers proceed.
+export function bybitRegionAvailable() {
+  return !/^(us|cn)-/i.test(process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "");
+}
+
 /** @param {string} url @param {number} timeout */
 export function exchangeGet(url, timeout) {
   return fetch(url, {

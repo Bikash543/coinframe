@@ -1,5 +1,6 @@
 import { advanceWindow, reconciliationIntervals, verifiedTail } from "@/lib/signalWindow";
 import { listed, SPOT_SOURCES, type Candle, type SpotSource } from "@/lib/market";
+import { bybitInterest } from "@/lib/bybitPublic";
 import { requestCandles } from "@/lib/binancePublic";
 import { priorityFeed } from "../lib/priorityFeed.mjs";
 import type { dominance, preferredInterest } from "@/lib/signalSources";
@@ -180,20 +181,33 @@ export function signalFeed(readChart?: ReadChart) {
         emit({ loadingOI: false, context: { ...state.context, oi: warm.oi } });
         return;
       }
-      const res = await get<SignalContext>("/api/signals?symbol=" + symbol + "&part=oi", signal, "high");
+      // A complete Binance answer still wins. On eligible pairs the viewer
+      // can also read Bybit while the regional server obtains its sources.
+      // Keep one contract across every period and never splice different venues.
+      const controller = new AbortController();
+      const request = AbortSignal.any([signal, controller.signal]);
+      const server = async () => {
+        const res = await get<SignalContext>("/api/signals?symbol=" + symbol + "&part=oi", request, "high");
+        return res?.symbol === symbol ? res.oi ?? null : null;
+      };
+      const coverage = (oi: SignalContext["oi"]) => oi ? periods.filter((minutes) => {
+        const span = minutes * 60000;
+        return oi.closedAt?.[minutes] === started - (started % span) && Number.isFinite(oi.change?.[minutes]);
+      }).length : -1;
+      const oi = await priorityFeed<NonNullable<SignalContext["oi"]>>(
+        [server, () => bybitInterest(symbol, request)],
+        ([primary, local]) => {
+          const a = coverage(primary), b = coverage(local);
+          return b > a || (b === a && primary?.source === "Gate" && local) ? local : primary;
+        },
+        (data) => coverage(data) === periods.length,
+        180,
+        5200,
+      );
+      controller.abort();
       if (!valid()) return;
-      const oi = res?.symbol === symbol ? (res.oi ?? null) : null;
       interests.delete(symbol);
-      if (
-        oi &&
-        periods.every((minutes) => {
-          const length = minutes * 60000;
-          return (
-            oi.closedAt?.[minutes] === started - (started % length) &&
-            Number.isFinite(oi.change?.[minutes])
-          );
-        })
-      ) {
+      if (oi && coverage(oi) === periods.length) {
         if (interests.size >= 10) interests.delete(interests.keys().next().value!);
         interests.set(symbol, { window, at: started, oi });
       }

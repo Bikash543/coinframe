@@ -34,7 +34,7 @@ export default function MarketPreferences({
     ["UTC clock", "Show UTC in the page header.", clockOn, setClockOn],
     [
       "Feed delay",
-      "Median delay for recent Binance updates on the active market. The exchange clock is estimated.",
+      "Estimated time from the exchange to your browser for the selected pair. The median is the middle delay. 95% of recent updates arrived within the p95 time.",
       visibleLag,
       setVisibleLag,
     ],

@@ -12,25 +12,37 @@ export function createCurrentPrice() {
   const quotes = new Map<SpotSource, CurrentPrint>();
   const listeners = new Set<Listener>();
   const fast = new Set<Listener>();
-  // Notify price/last-bar consumers immediately on a new price after idle.
-  // Coalesce a burst into a single trailing frame. Execution is separate.
+  const scoped: Record<SpotSource, Set<Listener>> = {
+    Binance: new Set(),
+    Bybit: new Set(),
+    Gate: new Set(),
+  };
+  // A standby exchange or a same-price update must never use up the active
+  // price's immediate notification. Coalesce bursts per venue, not per tab.
+  const leading = new Set<SpotSource>();
+  const queued = new Set<SpotSource>();
+  const trailing = new Set<SpotSource>();
   let frame: number | undefined;
-  let trailing = false;
-  let immediate = false;
   let generation = 0;
-  function flash() {
+
+  function flash(source: SpotSource) {
+    for (const listener of scoped[source]) listener();
     for (const listener of fast) listener();
   }
   function notify() {
     frame = undefined;
-    if (trailing) flash();
-    trailing = false;
+    leading.clear();
+    for (const source of trailing) flash(source);
+    trailing.clear();
     for (const listener of listeners) listener();
   }
   return {
-    subscribePrice(listener: Listener) {
-      fast.add(listener);
-      return () => { fast.delete(listener); };
+    subscribePrice(listener: Listener, source?: SpotSource) {
+      const target = source ? scoped[source] : fast;
+      target.add(listener);
+      return () => {
+        target.delete(listener);
+      };
     },
     subscribe(listener: Listener) {
       listeners.add(listener);
@@ -59,28 +71,37 @@ export function createCurrentPrice() {
         }
         quotes.set(source, { ...quote, bounds });
       } else quotes.set(source, quote);
-      if (!(listeners.size || fast.size) || document.hidden) return;
-      if (frame === undefined) {
-        frame = requestAnimationFrame(notify);
-        if (fast.size && last?.price !== quote.price) {
-          const batch = generation;
-          immediate = true;
-          queueMicrotask(() => {
-            if (batch !== generation) return;
-            immediate = false;
-            if (!document.hidden) flash();
-          });
-        } else trailing = fast.size > 0;
-      } else if (!immediate) trailing = fast.size > 0;
+      const watched = fast.size > 0 || scoped[source].size > 0;
+      if (document.hidden || !(watched || listeners.size)) return;
+      if (frame === undefined) frame = requestAnimationFrame(notify);
+      if (!watched || queued.has(source)) return;
+      if (last?.price === quote.price || leading.has(source)) {
+        trailing.add(source);
+        return;
+      }
+      const batch = generation;
+      leading.add(source);
+      queued.add(source);
+      trailing.delete(source);
+      queueMicrotask(() => {
+        if (batch !== generation) return;
+        queued.delete(source);
+        if (!document.hidden) flash(source);
+      });
     },
     reset() {
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (!quotes.size) return;
       generation++;
-      immediate = false;
-      trailing = true;
+      frame = undefined;
+      leading.clear();
+      queued.clear();
+      trailing.clear();
+      const sources = [...quotes.keys()];
       quotes.clear();
-      notify();
+      for (const source of sources) for (const listener of scoped[source]) listener();
+      for (const listener of fast) listener();
+      for (const listener of listeners) listener();
     },
   };
 }

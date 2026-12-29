@@ -1,4 +1,5 @@
-import { exchangeGet } from "../../../lib/exchangeHttp.mjs";
+import { bybitApiError, bybitResponseError, bybitRetryAt } from "../../../lib/bybitAccess.ts";
+import { bybitRegionAvailable, exchangeGet } from "../../../lib/exchangeHttp.mjs";
 import { priorityFeed } from "../../../lib/priorityFeed.mjs";
 import {
   INTERVALS,
@@ -39,6 +40,7 @@ const failedOrigins = new Map<string, number>();
 async function request(source: SpotSource, path: string): Promise<Response> {
   const hosts = sources[source];
   for (const host of hosts) {
+    if (source === "Bybit" && (!bybitRegionAvailable() || bybitRetryAt() > Date.now())) break;
     if (Date.now() < unavailableUntil[source]) break;
     if (Date.now() < (failedOrigins.get(host) ?? 0)) continue;
     let response: Response;
@@ -52,6 +54,10 @@ async function request(source: SpotSource, path: string): Promise<Response> {
     void response.body?.cancel().catch(() => {});
     const after = response.headers.get("Retry-After");
     if (after || [418, 429, 403, 451].includes(response.status)) {
+      if (source === "Bybit") {
+        bybitResponseError(response.status, after);
+        break;
+      }
       const time =
         after && /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after ?? "") - Date.now();
       unavailableUntil[source] = Date.now() + Math.max(5000, Number.isFinite(time) ? time : 60000);
@@ -89,8 +95,7 @@ async function read(source: SpotSource, path: string, ttl: number, barLength = 0
     let stamp = marketSnapshotTime(response.headers);
     let rows: unknown = body;
     if (source === "Bybit") {
-      if (isRow(body) && (body.retCode === 10006 || body.retCode === 10429))
-        unavailableUntil.Bybit = Date.now() + 60000;
+      if (isRow(body) && body.retCode !== 0) bybitApiError(body.retCode);
       if (
         !isRow(body) ||
         body.retCode !== 0 ||
@@ -261,7 +266,8 @@ export async function candles(
 }
 
 export function unavailable(source?: SpotSource) {
-  const retry = source ? Math.ceil((unavailableUntil[source] - Date.now()) / 1000) : 15;
+  const until = source === "Bybit" ? bybitRetryAt() : source && unavailableUntil[source];
+  const retry = until === undefined ? 15 : Math.ceil((until - Date.now()) / 1000);
   return Response.json(
     { error: "Public market data is unavailable. Please retry shortly." },
     {

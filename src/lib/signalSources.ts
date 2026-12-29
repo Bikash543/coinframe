@@ -1,13 +1,13 @@
-import { exchangeGet } from "./exchangeHttp.mjs";
+import { bybitApiError, bybitResponseError, bybitRetryAt } from "./bybitAccess.ts";
+import { bybitRegionAvailable, exchangeGet } from "./exchangeHttp.mjs";
 import {
   isRow,
   listed,
   marketNumber,
   marketSnapshotTime,
-  TRACKED,
   venue,
-  type SpotSource,
 } from "./market";
+import { bybitSamples, directPairs, interestDigest, openSamples, type Observation } from "./interest.ts";
 import { priorityFeed } from "./priorityFeed.mjs";
 
 const gate = "https://api.gateio.ws/api/v4/futures/usdt/";
@@ -16,8 +16,6 @@ const minute = 60_000;
 const windowSize = 5 * minute;
 const periods = [5, 15, 60] as const;
 type Period = (typeof periods)[number];
-type Metric = Record<Period, number | null>;
-type Observation = { asOf: number; value: number; valueUsd: number | null };
 
 // Only known application symbols or the two catalog keys can enter these
 // caches. Multiple viewers share the same pending request within the server.
@@ -46,6 +44,8 @@ function shared<T>(load: (key: string) => Promise<T | null>, ttl: number, bounda
 const cooldown = new Map<string, number>();
 async function read(url: string) {
   const host = new URL(url).hostname;
+  if (host === "api.bytick.com" && (!bybitRegionAvailable() || bybitRetryAt() > Date.now()))
+    throw Error("Bybit unavailable");
   if ((cooldown.get(host) ?? 0) > Date.now()) throw Error("Provider cooldown");
   let response: Response;
   try {
@@ -56,7 +56,8 @@ async function read(url: string) {
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    if ([429, 418, 403, 451].includes(response.status)) {
+    if (host === "api.bytick.com") bybitResponseError(response.status, response.headers.get("Retry-After"));
+    else if ([429, 418, 403, 451].includes(response.status)) {
       const after = response.headers.get("retry-after");
       const ms =
         after && /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after ?? "") - Date.now();
@@ -225,91 +226,6 @@ export async function openInterest(symbol: string) {
   );
 }
 
-function interestDigest(
-  data: Map<number, Observation> | null,
-  contract: string,
-  source: SpotSource,
-  unit: string,
-  sourceUrl: string,
-) {
-  if (!data) return null;
-  const now = Date.now();
-  const latest = data.get(Math.max(...data.keys()));
-  if (!latest || now - latest.asOf > 10 * minute) return null;
-  const change: Metric = { 5: null, 15: null, 60: null };
-  const closedAt: Metric = { 5: null, 15: null, 60: null };
-  for (const period of periods) {
-    const span = period * minute;
-    const end = Math.floor(now / span) * span;
-    const next = data.get(end);
-    const prior = data.get(end - span);
-    if (!next || !prior) continue;
-    const percent = (next.value / prior.value - 1) * 100;
-    if (!Number.isFinite(percent)) continue;
-    change[period] = percent;
-    closedAt[period] = end;
-  }
-  return {
-    ...latest,
-    unit,
-    contract,
-    change,
-    closedAt,
-    source,
-    sourceUrl,
-  };
-}
-
-// Direct, unscaled perpetual contracts only. For ambiguous symbols, including
-// exchange-specific 1000x denominations, keep the existing verified mapping.
-const directPairs = new Set(
-  TRACKED.filter((s) => s !== "SHIB" && s !== "PEPE" && venue(s) === "Binance"),
-);
-
-function openSamples(rows: unknown[], source: "Binance" | "Bybit", pair: string, cutoff: number) {
-  const accepted = new Map<number, Observation>();
-  const invalid = new Set<number>();
-  // A Bybit linear response can include one-sided and two-sided counts. Never
-  // compare the raw two-sided total to a single-sided reading across a change.
-  for (const row of rows) {
-    if (
-      !isRow(row) ||
-      (source === "Binance" ? row.symbol !== pair : row.symbol !== undefined && row.symbol !== pair)
-    )
-      continue;
-    const asOf = marketNumber(row.timestamp);
-    if (
-      !Number.isSafeInteger(asOf) ||
-      asOf <= 0 ||
-      asOf % windowSize ||
-      asOf > cutoff ||
-      invalid.has(asOf)
-    )
-      continue;
-    const raw = positive(source === "Binance" ? row.sumOpenInterest : row.openInterest);
-    // Use a single field across all rows. A conflicting second measure
-    // invalidates this timestamp and any duplicate of it.
-    if (source === "Bybit" && row.singleOpenInterest !== undefined) {
-      const single = positive(row.singleOpenInterest);
-      if (!raw || !single || Math.abs(2 * single - raw) > raw * 1e-8) {
-        invalid.add(asOf);
-        accepted.delete(asOf);
-        continue;
-      }
-    }
-    const value = source === "Binance" ? raw : raw ? raw / 2 : null;
-    if (!value || !Number.isFinite(value)) continue;
-    const valueUsd = source === "Binance" ? positive(row.sumOpenInterestValue) : null;
-    const old = accepted.get(asOf);
-    if (old && old.value !== value) {
-      invalid.add(asOf);
-      accepted.delete(asOf);
-    } else if (!old) accepted.set(asOf, { value, asOf, valueUsd });
-    else if (old.valueUsd !== valueUsd) old.valueUsd = null;
-  }
-  return accepted.size ? accepted : null;
-}
-
 const binanceHistory = shared(
   async (symbol: string) => {
     const pair = symbol + "USDT";
@@ -336,19 +252,8 @@ const bybitHistory = shared(
         pair +
         "&intervalTime=5min&limit=30",
     );
-    if (!isRow(body)) return null;
-    if (body.retCode === 10006 || body.retCode === 10429) cooldown.set(host, Date.now() + 60000);
-    if (
-      body.retCode !== 0 ||
-      !isRow(body.result) ||
-      body.result.category !== "linear" ||
-      body.result.symbol !== pair ||
-      !Array.isArray(body.result.list)
-    )
-      return null;
-    const server = marketNumber(body.time);
-    if (!Number.isSafeInteger(server) || server <= 0 || server > Date.now() + 5000) return null;
-    return openSamples(body.result.list, "Bybit", pair, Math.min(before, updated ?? server, server));
+    if (isRow(body) && body.retCode !== 0) bybitApiError(body.retCode);
+    return bybitSamples(body, pair, before, updated);
   },
   45000,
   windowSize,
@@ -377,7 +282,7 @@ const preferred = shared(
           "https://www.binance.com/en/futures/" + pair,
         ),
     ];
-    if (listed(symbol, "Bybit"))
+    if (listed(symbol, "Bybit") && bybitRegionAvailable() && bybitRetryAt() <= Date.now())
       loaders.push(async () =>
         interestDigest(
           await bybitHistory(symbol),

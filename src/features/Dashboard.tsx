@@ -371,6 +371,7 @@ export default function Dashboard({ children }: { children: ReactNode }) {
     marketLive,
     candles,
     lagMs,
+    delays,
     retry,
   } = useMarket(
     symbol,
@@ -468,7 +469,14 @@ export default function Dashboard({ children }: { children: ReactNode }) {
     ? displayQuote.source
     : null;
   const healthLabels = { live: "Live", delayed: "Snapshot", connecting: "Connecting", offline: "Offline" };
-  const providers = SPOT_SOURCES.map((s) => s + " · " + healthLabels[venues[s]]);
+  const providers = SPOT_SOURCES.map((s) => {
+    const reading = visibleLag && venues[s] === "live" && delays[s];
+    const label = s + " · " + healthLabels[venues[s]];
+    if (!reading) return label;
+    const detail = reading.samples >= 20 ? " · p95 " + reading.p95 + " ms" : "";
+    return label + " · " + symbol + " " + reading.median + " ms median" + detail;
+  });
+  const visibleDelay = backup ? delays[backup]?.median : status === "live" ? lagMs : null;
   const streaming = SPOT_SOURCES.filter((s) => venues[s] === "live");
   const providerLabel = streaming.join(" · ");
   const quotes = useMemo(
@@ -648,8 +656,8 @@ export default function Dashboard({ children }: { children: ReactNode }) {
                 {boardStatus === "live" && !execution && streaming.length > 0 && (
                   <span>{providerLabel}</span>
                 )}
-                {visibleLag && !backup && lagMs !== null && status === "live" && boardStatus === "live" && (
-                  <span>{Math.round(lagMs)} ms</span>
+                {visibleLag && visibleDelay != null && boardStatus === "live" && (
+                  <span>{visibleDelay} ms</span>
                 )}
               </button>}
               <button

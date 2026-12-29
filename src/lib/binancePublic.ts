@@ -1,3 +1,4 @@
+import { bybitCandles } from "./bybitPublic";
 import {
   INTERVALS,
   isRow,
@@ -90,6 +91,9 @@ export async function requestCandles(
   limit: number,
   signal: AbortSignal,
 ) {
+  // The viewer can reach public Bybit markets even when the shared server
+  // is in a region where that feed is unavailable. Do not relay a denial.
+  if (source === "Bybit") return bybitCandles(symbol, minutes, limit, signal);
   let recover = false;
   try {
     const response = await fetch("/api/markets?" + path, {

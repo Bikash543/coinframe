@@ -1,4 +1,4 @@
-import assets from "./assets.json";
+import assets from "./assets.json" with { type: "json" };
 import { bybitSpot, gateBackup, movedToGate } from "./spotCatalog.mjs";
 
 export type Candle = {

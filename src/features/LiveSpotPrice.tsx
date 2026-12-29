@@ -1,11 +1,11 @@
 "use client";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { price } from "@/lib/format";
 import type { SpotSource, Ticker } from "@/lib/market";
 import type { CurrentPrice } from "@/lib/currentPrice";
 
 const empty = () => null;
-const idle = () => () => {};
+const idle = () => {};
 
 export type LiveMarket = {
   symbol: string;
@@ -14,8 +14,12 @@ export type LiveMarket = {
   now?: number;
 };
 export function useLivePrice({ symbol, source, feed, now }: LiveMarket, asOf = 0) {
+  const subscribe = useCallback(
+    (notify: () => void) => feed?.subscribePrice(notify, source) ?? idle,
+    [feed, source],
+  );
   const latest = useSyncExternalStore(
-    feed?.subscribePrice ?? idle,
+    subscribe,
     () => feed?.get(source, symbol) ?? null,
     empty,
   );

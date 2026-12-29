@@ -236,9 +236,15 @@ test("a slower primary snapshot cannot overwrite a print and backups never settl
   const { start, spot, sockets, price, tick, received, disposers, stop, trade } = setup(
     t,
     async (url) => {
+      if (url.hostname === "api.bytick.com") return Response.json({
+        retCode: 0, time: base, result: { category: "spot", list: [{
+          symbol: "BTCUSDT", lastPrice: "101", price24hPcnt: "0.01", turnover24h: "40000",
+          highPrice24h: "110", lowPrice24h: "90",
+        }] },
+      });
       const source = url.searchParams.get("source");
       if (source === "Binance") await pending.promise;
-      return Response.json({ tickers: [quote(source, "BTC", source === "Bybit" ? 101 : 100, base)] });
+      return Response.json({ tickers: [quote(source, "BTC", 100, base)] });
     },
   );
   try {
@@ -793,6 +799,273 @@ test("a standby Gate ticker follows selection without ever supplying a Binance t
     assert.equal(received.at(-1).displayed.symbol, "ETH");
     assert.equal(received.at(-1).tickers.length, 0);
     assert.ok(!gate.sent.some(m => m.channel === "spot.trades"));
+  } finally {
+    stop();
+  }
+});
+
+test("Bybit keeps a liquid anchor and selected backup during a healthy Binance stream, then retries quickly", async (t) => {
+  const { start, sockets, spot, tick, stop, trade, received, price } = setup(t);
+  const peers = () => sockets.filter((s) => s.url.includes("bybit"));
+  try {
+    const sub = start("ETH");
+    await settle();
+    const binance = spot()[0];
+    binance.open();
+    binance.receive(trade("ETH", 100));
+    const first = peers()[0];
+    first.close();
+    tick(499);
+    assert.equal(peers().length, 1);
+    tick(252);
+    assert.equal(peers().length, 2);
+    const second = peers()[1];
+    second.open();
+    const desired = new Set();
+    function apply() {
+      for (const m of second.sent.splice(0))
+        for (const pair of m.args ?? []) {
+          if (m.op === "subscribe") desired.add(pair);
+          else if (m.op === "unsubscribe") desired.delete(pair);
+        }
+    }
+    apply();
+    assert.ok(desired.has("tickers.BTCUSDT") && desired.has("tickers.ETHUSDT"));
+    tick(1800);
+    apply();
+    assert.ok(desired.has("tickers.ETHUSDT"));
+    sub.select("SOL");
+    tick(700);
+    apply();
+    assert.ok(!desired.has("tickers.ETHUSDT"));
+    assert.ok(desired.has("tickers.BTCUSDT") && desired.has("tickers.SOLUSDT"));
+    const packet = {
+      type: "snapshot",
+      topic: "tickers.SOLUSDT",
+      ts: Date.now(),
+      data: {
+        symbol: "SOLUSDT",
+        lastPrice: "99",
+        highPrice24h: "100",
+        lowPrice24h: "91",
+        prevPrice24h: "96",
+        turnover24h: "400",
+      },
+    };
+    first.receive(packet);
+    assert.equal(price.get("Bybit", "SOL"), null);
+    second.receive(packet);
+    tick(180);
+    assert.equal(received.at(-1).venues.Bybit, "live");
+    assert.equal(price.get("Bybit", "SOL").price, 99);
+    second.close();
+    stop();
+    tick(15000);
+    assert.equal(peers().length, 2);
+  } finally {
+    stop();
+  }
+});
+
+test("real arrival lag is uncapped and a selected market change discards the previous median", async (t) => {
+  const { start, spot, tick, stop, trade, received } = setup(t, (url) => {
+    const source = url.searchParams.get("source");
+    return Response.json({ tickers: ["BTC", "ETH"].map((symbol) => quote(source, symbol)) });
+  });
+  try {
+    const sub = start();
+    await settle();
+    const ws = spot()[0];
+    ws.open();
+    tick(1300);
+    await settle();
+    for (const delay of [190, 130, 110, 90, 70]) ws.receive(trade("BTC", 100, Date.now() - delay));
+    tick(170);
+    assert.equal(received.at(-1).lagMs, 110);
+    sub.select("ETH");
+    tick(170);
+    assert.equal(received.at(-1).lagMs, null);
+    for (const delay of [76, 72, 68]) ws.receive(trade("ETH", 100, Date.now() - delay));
+    tick(170);
+    assert.equal(received.at(-1).lagMs, 72);
+  } finally {
+    stop();
+  }
+});
+
+test("an unrelated or unchanged price does not consume the active market's next fast update", async (t) => {
+  const { price, tick, stop, disposers } = setup(t);
+  try {
+    const visible = [],
+      backup = [];
+    disposers.push(price.subscribePrice(() => visible.push(price.get("Binance", "BTC")?.price), "Binance"));
+    disposers.push(price.subscribePrice(() => backup.push(price.get("Bybit", "BTC")?.price), "Bybit"));
+    price.put("Bybit", quote("Bybit", "BTC", 99, base));
+    await Promise.resolve();
+    assert.deepEqual(visible, []);
+    assert.deepEqual(backup, [99]);
+    price.put("Binance", quote("Binance", "BTC", 101, base));
+    await Promise.resolve();
+    assert.deepEqual(visible, [101]);
+    tick(17);
+    price.put("Binance", quote("Binance", "BTC", 101, Date.now()));
+    price.put("Binance", quote("Binance", "BTC", 102, Date.now()));
+    await Promise.resolve();
+    assert.deepEqual(visible, [101, 102]);
+    for (let i = 0; i < 50; i++) price.put("Binance", quote("Binance", "BTC", 103 + i, Date.now()));
+    await Promise.resolve();
+    assert.deepEqual(visible, [101, 102]);
+    tick(16);
+    assert.deepEqual(visible, [101, 102, 152]);
+    assert.deepEqual(backup, [99]);
+    price.put("Binance", quote("Binance", "BTC", 154, Date.now()));
+    price.reset();
+    await Promise.resolve();
+    tick(18);
+    assert.deepEqual(visible, [101, 102, 152, undefined]);
+    assert.deepEqual(backup, [99, undefined]);
+  } finally {
+    stop();
+  }
+});
+
+test("connection settings report only validated recent samples for this pair and venue", async (t) => {
+  const { start, sockets, spot, trade, received, tick, stop } = setup(t);
+  try {
+    const sub = start();
+    await settle();
+    const binance = spot()[0],
+      bybit = sockets.find((s) => s.url.includes("bybit"));
+    binance.open();
+    bybit.open();
+    tick(1400);
+    await settle();
+    for (let i = 0; i < 24; i++) {
+      tick(5);
+      binance.receive(trade("BTC", 100, Date.now() - (i < 2 ? 120 : 72)));
+      bybit.receive({
+        type: "snapshot",
+        topic: "tickers.BTCUSDT",
+        ts: Date.now() - 128,
+        data: {
+          symbol: "BTCUSDT",
+          lastPrice: "100",
+          highPrice24h: "102",
+          lowPrice24h: "98",
+          price24hPcnt: "0.02",
+          turnover24h: "120000",
+        },
+      });
+    }
+    tick(190);
+    const data = received.at(-1);
+    assert.deepEqual(data.delays.Binance, { median: 72, p95: 120, samples: 24 });
+    assert.deepEqual(data.delays.Bybit, { median: 128, p95: 128, samples: 24 });
+    assert.equal(data.delays.Gate, null);
+    assert.equal(data.lagMs, 72);
+    bybit.close();
+    tick(190);
+    assert.equal(received.at(-1).delays.Bybit, null);
+    sub.select("ETH");
+    tick(190);
+    assert.deepEqual(received.at(-1).delays, { Binance: null, Bybit: null, Gate: null });
+  } finally {
+    stop();
+  }
+});
+
+test("a live Bybit price replaces a disconnected Binance stream within a frame and leaves fills alone", async (t) => {
+  const { start, spot, sockets, tick, trade, stop, received, disposers } = setup(t);
+  const fills = [];
+  try {
+    disposers.push(watchPaperPrices(new Set(["BTC"]), (p) => fills.push(p.price)));
+    start();
+    await settle();
+    const binance = spot()[0],
+      bybit = sockets.find((s) => s.url.includes("bybit"));
+    binance.open();
+    bybit.open();
+    tick(100);
+    binance.receive(trade("BTC", 100));
+    const backup = (price) =>
+      bybit.receive({
+        type: "snapshot",
+        topic: "tickers.BTCUSDT",
+        ts: Date.now(),
+        data: {
+          symbol: "BTCUSDT",
+          lastPrice: String(price),
+          highPrice24h: "125",
+          lowPrice24h: "90",
+          price24hPcnt: "0.04",
+          turnover24h: "45000",
+        },
+      });
+    tick(100);
+    backup(101);
+    tick(100);
+    assert.equal(received.at(-1).displayed.source, "Binance");
+    const count = fills.length;
+    binance.close();
+    tick(18);
+    const data = received.at(-1);
+    assert.equal(data.displayed.source, "Bybit");
+    assert.equal(data.displayed.price, 101);
+    assert.equal(data.display.find((q) => q.symbol === "BTC").source, "Bybit");
+    assert.equal(data.tickers.find((q) => q.symbol === "BTC").price, 100);
+    assert.equal(data.status, "delayed");
+    const advance = (ms) => {
+      for (let i = 0; i < ms; i++) tick(1);
+    };
+    backup(102);
+    advance(60);
+    assert.equal(received.at(-1).displayed.price, 102);
+    assert.equal(fills.length, count);
+    backup(120);
+    advance(65);
+    assert.equal(received.at(-1).displayed.source, "Binance", "outlier cannot move the price");
+    backup(101);
+    advance(600);
+    const next = spot()[1];
+    next.open();
+    assert.equal(received.at(-1).displayed.source, "Bybit", "handshake is not data");
+    next.receive(trade("BTC", 103));
+    advance(70);
+    assert.equal(received.at(-1).displayed.source, "Binance");
+    assert.deepEqual(fills.slice(count), [103]);
+  } finally {
+    stop();
+  }
+});
+
+test("a failed primary clock uses Bybit time, without mixing snapshots into price timing", async (t) => {
+  const { start, spot, tick, trade, received, stop } = setup(t);
+  const quoteFetch = globalThis.fetch;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url).endsWith("/time")) {
+      calls.push(url);
+      if (String(url).includes("binance")) return new Response(null, { status: 503 });
+      const stamp = Date.now() + 12;
+      return Response.json({
+        time: stamp,
+        retCode: 0,
+        result: { timeSecond: String(Math.floor(stamp / 1000)) },
+      });
+    }
+    return quoteFetch(url);
+  });
+  try {
+    start();
+    await settle();
+    const binance = spot()[0];
+    binance.open();
+    tick(1400);
+    await settle();
+    for (const delay of [63, 60, 57]) binance.receive(trade("BTC", 100, Date.now() - delay));
+    tick(170);
+    assert.equal(received.at(-1).delays.Binance?.median, 72);
+    assert.equal(calls.filter((url) => url.includes("bytick.com")).length, 3);
   } finally {
     stop();
   }

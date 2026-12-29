@@ -2,6 +2,8 @@
 
 import { observePaperSymbols, preferTrade, publishPaperQuote } from "./paperPrices";
 import { createCurrentPrice, type CurrentPrice } from "./currentPrice";
+import { bybitClock } from "./bybitPublic";
+import { createFeedTiming, type FeedDelays } from "./feedTiming";
 import { spotConnection, recentFeatured } from "./marketSocket";
 import { quietPairSnapshot, requestCandles } from "./binancePublic";
 import { chartCache } from "./chartCache";
@@ -44,6 +46,7 @@ type Feed = {
   primaryRows: Ticker[];
   tickers: Ticker[];
   lagMs: number | null;
+  delays: FeedDelays;
 };
 
 const empty: Feed = {
@@ -57,6 +60,7 @@ const empty: Feed = {
   primaryRows: [],
   tickers: [],
   lagMs: null,
+  delays: { Binance: null, Bybit: null, Gate: null },
 };
 const emptyCandles: Candle[] = [];
 
@@ -123,6 +127,7 @@ export function subscribeToMarkets(
       }
     }
     if (syncGateBackup()) sent = true;
+    if (!document.hidden && navigator.onLine !== false) syncBybit(Date.now());
     subscribed = wanted;
     activeChart = nextChart;
     if (sent) lastReconcile = Date.now();
@@ -158,10 +163,12 @@ export function subscribeToMarkets(
   const quotes = new Map<string, Ticker>();
   const recent = new Map<string, Trade>();
   const ranges: Record<string, Observed> = {};
-  const lags: number[] = [];
+  const timing = createFeedTiming();
   const updated = new Set<string>();
   const started = Date.now();
-  let clockOffset: number | null = null;
+  let calibrating = false;
+  let calibratedAt = 0;
+  let retryClockAt = 0;
   const alternatives = spotBook();
   const snapshotsAt = { Binance: 0, Bybit: 0, Gate: 0 };
   let primaryRevision = 0,
@@ -184,32 +191,41 @@ export function subscribeToMarkets(
   // Approximate the exchange clock using the midpoint of the fastest /time
   // round-trip. A local clock offset can otherwise look like network latency.
   async function syncTime() {
-    if(document.hidden||navigator.onLine===false) return;
-    let fastest = 900;
-    for (let i = 0; i < 3 && !signal.aborted && !document.hidden; i++) {
-      try {
+    if (document.hidden || navigator.onLine === false || calibrating || signal.aborted) return;
+    calibrating = true;
+    // A cold TLS handshake can make the first midpoint very inaccurate.
+    // Require two measurements, and use the fastest completed round trip.
+    const clock = async () => {
+      const response = await fetch("https://data-api.binance.vision/api/v3/time", {
+        cache: "no-store", credentials: "omit", redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+      });
+      if (!response.ok) return;
+      const body = await response.json();
+      return body?.serverTime;
+    };
+    for (const read of [clock, () => bybitClock(signal)]) {
+      let fastest = 900, offset = 0, samples = 0;
+      for (let i = 0; i < 3 && !signal.aborted && !document.hidden; i++) {
         const start = Date.now();
-        const response = await fetch("https://data-api.binance.vision/api/v3/time", {
-          cache: "no-store",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-        });
-        if (!response.ok) return;
-        const { serverTime } = await response.json();
+        const serverTime = await read().catch(() => undefined);
         const end = Date.now();
-        if (Number.isSafeInteger(serverTime) && end - start < fastest) {
+        if (!Number.isSafeInteger(serverTime) || serverTime <= 0) break;
+        if (end < start || end - start >= 900) continue;
+        samples++;
+        if (end - start < fastest) {
           fastest = end - start;
-          clockOffset = serverTime - (start + end) / 2;
+          offset = serverTime - (start + end) / 2;
         }
-      } catch {
-        return;
+      }
+      if (samples >= 2) {
+        timing.calibrate(offset);
+        calibratedAt = Date.now();
+        break;
       }
     }
-  }
-
-  function recordLatency(at: number, event: unknown) {
-    if (typeof event !== "number" || !Number.isSafeInteger(event) || event <= 0) return;
-    lags.push(at - event);
-    if (lags.length > 31) lags.shift();
+    retryClockAt = Date.now() + 60000;
+    calibrating = false;
   }
 
   const statsAt = new Map<string, number>();
@@ -315,7 +331,7 @@ export function subscribeToMarkets(
   let boardTimer: ReturnType<typeof setTimeout> | undefined;
   // Coalesce the 500-market list independently of the order engine. Schedule
   // on arrival so an isolated unselected quote does not wait for a poll.
-  const boardInterval = 48;
+  const boardInterval = 40;
   function scheduleBoard() {
     if (boardTimer !== undefined || signal.aborted || document.hidden) return;
     const remaining = lastBoard + boardInterval - Date.now();
@@ -379,12 +395,13 @@ export function subscribeToMarkets(
     const gateFresh = online && now - lastGate < 10000 && gateSocket?.readyState === WebSocket.OPEN;
     const home = venue(selectedSymbol);
     const current = quotes.get(selectedSymbol);
-    const displayed = alternatives.choose(selectedSymbol, current, now);
-    const health = feedHealth(now, started, online, {
-      Binance: streamFresh,
-      Bybit: bybit.fresh(now),
-      Gate: gateFresh,
-    }, snapshotsAt);
+    const streams = { Binance: streamFresh, Bybit: bybit.fresh(now), Gate: gateFresh };
+    const health = feedHealth(now, started, online, streams, snapshotsAt);
+    // Give a new socket time to establish. After a failure, let a validated
+    // backup take over on the next frame, even while REST still succeeds.
+    const liveBackup = online && !streamFresh && (lastMessage || failures || now - started > 1800)
+      ? streams : undefined;
+    const displayed = alternatives.choose(selectedSymbol, current, now, liveBackup);
     const sameHealth = health.status === data.boardStatus &&
       health.venues.Binance === data.venues.Binance &&
       health.venues.Bybit === data.venues.Bybit &&
@@ -404,7 +421,7 @@ export function subscribeToMarkets(
     // Avoid sorting 500 markets on every trade. An incoming REST batch or the
     // first price for this market bypasses the normal table refresh budget.
     const newBoard =
-      boardNow || !lastBoard || now - lastBoard >= boardInterval || (!data.displayed && !!displayed);
+      boardNow || !sameHealth || !lastBoard || now - lastBoard >= boardInterval || (!data.displayed && !!displayed);
     const boardDirty = lastPrimary !== primaryRevision || lastBackup !== alternatives.sequence();
     const ageOut = now - lastBoard >= 1000;
     if (
@@ -418,13 +435,12 @@ export function subscribeToMarkets(
       !ageOut
     )
       return;
-    const sorted = lags.slice().sort((a, b) => a - b);
-    const estimate = Math.round(sorted[Math.floor(sorted.length / 2)] + (clockOffset ?? 0));
+
     const tickers = primarySnapshot();
     let display = data.display;
     let primaryRows = data.primaryRows;
-    if (newBoard && (boardDirty || ageOut || boardNow)) {
-      const next = SYMBOLS.map((symbol) => alternatives.choose(symbol, quotes.get(symbol), now)).filter(
+    if (newBoard && (boardDirty || ageOut || boardNow || !sameHealth)) {
+      const next = SYMBOLS.map((symbol) => alternatives.choose(symbol, quotes.get(symbol), now, liveBackup)).filter(
         (t) => t !== undefined,
       );
       if (display.length !== next.length || next.some((q, i) => q !== display[i])) display = next;
@@ -443,9 +459,15 @@ export function subscribeToMarkets(
       marketLive === data.marketLive &&
       displayed === data.displayed &&
       display === data.display &&
-      primaryRows === data.primaryRows
+      primaryRows === data.primaryRows &&
+      !ageOut
     )
       return;
+    const delays = {
+      Binance: streamFresh ? timing.read("Binance", now) : null,
+      Bybit: health.venues.Bybit === "live" ? timing.read("Bybit", now) : null,
+      Gate: gateFresh ? timing.read("Gate", now) : null,
+    };
     data = {
       status,
       online,
@@ -456,10 +478,8 @@ export function subscribeToMarkets(
       displayed,
       primaryRows,
       ranges: changed ? { ...ranges } : data.ranges,
-      lagMs:
-        home === "Binance" && hasStream && sorted.length >= 3 && clockOffset !== null && estimate >= 0
-          ? estimate
-          : null,
+      delays,
+      lagMs: hasStream ? delays[home]?.median ?? null : null,
       tickers,
     };
     changed = false;
@@ -483,7 +503,7 @@ export function subscribeToMarkets(
     connectedAt = Date.now();
     lastMessage = 0;
     lastMarket = 0;
-    lags.length = 0;
+    timing.clear("Binance");
     let ws: WebSocket;
     try {
       ws = spotConnection(failures);
@@ -535,7 +555,7 @@ export function subscribeToMarkets(
           if (!ticker || stable.has(ticker.symbol) || !setTicker(ticker, true)) continue;
           if (receipt - ticker.asOf < 9000) fresh = true;
           if (ticker.symbol === selectedSymbol) {
-            recordLatency(receipt, item.E);
+            timing.record("Binance", receipt, item.E);
             schedule();
           }
         }
@@ -578,7 +598,7 @@ export function subscribeToMarkets(
         if (msg.code !== undefined) ws.close();
         return;
       }
-      if (msg.s === selectedSymbol + "USDT") recordLatency(receipt, msg.E);
+      if (msg.s === selectedSymbol + "USDT") timing.record("Binance", receipt, msg.E);
       lastMessage = receipt;
       if (msg.s === selectedSymbol + "USDT") schedule();
       failures = 0;
@@ -588,6 +608,7 @@ export function subscribeToMarkets(
       if (socket !== ws) return;
       socket = null;
       retry();
+      nextFrame();
     };
   }
 
@@ -603,6 +624,7 @@ export function subscribeToMarkets(
       return;
     }
     gateSocket = ws;
+    timing.clear("Gate");
     ws.onopen = () => {
       if (gateSocket !== ws || signal.aborted) return;
       gateBackup = "";
@@ -625,6 +647,7 @@ export function subscribeToMarkets(
     };
     ws.onmessage = (e) => {
       if (signal.aborted || gateSocket !== ws) return;
+      const receipt = Date.now();
       let msg: unknown;
       try {
         msg = JSON.parse(e.data);
@@ -652,8 +675,12 @@ export function subscribeToMarkets(
         addTrade(trade);
       } else return;
       gateFailures = 0;
-      lastGate = Date.now();
-      if (s === selectedSymbol) schedule();
+      lastGate = receipt;
+      if (s === selectedSymbol) {
+        // Gate's seconds-only timestamp cannot resolve millisecond latency.
+        if (msg.time_ms != null) timing.record("Gate", receipt, time);
+        schedule();
+      }
     };
     ws.onerror = () => ws.close();
     ws.onclose = () => {
@@ -677,14 +704,15 @@ export function subscribeToMarkets(
     }
     flush(true);
   }, signal);
-  const bybit = bybitStream((row) => {
-    if (!alternatives.put("Bybit", row, Date.now(), true)) return;
+  const bybit = bybitStream((row, receipt) => {
+    if (!alternatives.put("Bybit", row, receipt, true)) return;
     scheduleBoard();
     if (row.symbol === selectedSymbol) {
+      timing.record("Bybit", receipt, row.asOf);
       priceFeed.put("Bybit", row);
       schedule();
     }
-  });
+  }, () => timing.clear("Bybit"));
   const updateQuietPair = quietPairSnapshot((row) => {
     if (navigator.onLine === false || document.hidden || row.symbol !== selectedSymbol) return;
     // Only the display book sees this snapshot. Never advance the clock on
@@ -694,7 +722,13 @@ export function subscribeToMarkets(
       flush(true);
     }
   }, signal);
-  const bybitPairs = SYMBOLS.filter((s) => venue(s) === "Gate");
+  // A liquid anchor distinguishes a quiet selection from a dead connection.
+  // Keep the chosen pair hot even while the primary feed is healthy.
+  const bybitPairs = ["BTC", ...SYMBOLS.filter((s) => venue(s) === "Gate" && listed(s, "Bybit"))];
+  function syncBybit(now: number) {
+    const standby = now - lastMessage >= 6500 && now - started > 1800;
+    bybit.update(document.hidden ? [] : [selectedSymbol, ...bybitPairs, ...(standby ? TRACKED : [])], now);
+  }
   function refreshBackups(now: number, urgent = false) {
     if (navigator.onLine === false || signal.aborted || (document.hidden && !paperSymbols.size)) return;
     const binanceUp = now - lastMessage < 6500 && socket?.readyState === WebSocket.OPEN;
@@ -706,13 +740,7 @@ export function subscribeToMarkets(
     const backupNeeded = quiet && !(shown && (
       (shown.snapshotOnly && now - shown.asOf < 15000) || alternatives.streaming(shown, now)
     ));
-    const standby = !binanceUp && now - started > 1800;
-    bybit.update(
-      document.hidden
-        ? []
-        : [...bybitPairs, ...(standby ? TRACKED : []), ...(quiet ? [selectedSymbol] : [])],
-      now,
-    );
+    syncBybit(now);
     snapshots.update(
       now,
       binanceUp,
@@ -739,14 +767,15 @@ export function subscribeToMarkets(
     snapshots.start();
     // Bring the eligible Bybit markets online alongside their first snapshot.
     // A stalled primary handshake should not cost another polling cycle.
-    if (!document.hidden) bybit.update([...bybitPairs, selectedSymbol], Date.now());
+    if (!document.hidden) bybit.update([selectedSymbol, ...bybitPairs], Date.now());
   }
   start();
   // Clock calibration is ancillary and never delays quote or history requests.
   const wakeClock = setTimeout(syncTime, 1200);
   const calibration = setInterval(() => {
-    if (!document.hidden && navigator.onLine !== false) void syncTime();
-  }, 300000);
+    const now = Date.now();
+    if (now < calibratedAt || (now >= retryClockAt && now - calibratedAt >= 300000)) void syncTime();
+  }, 30000);
   // Status changes and stale quotes still age out when the market is quiet.
   const batch = setInterval(flush, 150);
   const backup = setInterval(() => {
@@ -763,6 +792,7 @@ export function subscribeToMarkets(
   }, 1500);
   function resume() {
     if (signal.aborted) return;
+    timing.clear();
     if (document.hidden) {
       bybit.close();
       // If paper positions or alerts are active, recover their feed even
@@ -792,6 +822,7 @@ export function subscribeToMarkets(
     }
     if (!socket) connect();
     if (!gateSocket) openGate();
+    if (!calibratedAt && Date.now() >= retryClockAt) void syncTime();
     flush(true);
     refreshBackups(Date.now(), true);
   }
@@ -821,7 +852,7 @@ export function subscribeToMarkets(
       selectedSymbol = next;
       void updateQuietPair(next, false);
       queueReconcile();
-      lags.length = 0;
+      timing.clear();
       changed = true;
       // A selection is user input. Show any available quote this frame.
       if (!frame && !document.hidden)
@@ -1039,6 +1070,7 @@ export function useMarket(
     online: feed.online,
     boardStatus: feed.boardStatus,
     venues: feed.venues,
+    delays: feed.delays,
     marketLive,
     lagMs,
     candles,
