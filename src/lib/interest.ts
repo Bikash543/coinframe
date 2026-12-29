@@ -1,4 +1,4 @@
-import { isRow, marketNumber, TRACKED, venue, type SpotSource } from "./market.ts";
+import { isRow, listed, marketNumber, TRACKED, venue, type SpotSource } from "./market.ts";
 
 // Shared by server-side scans and the browser's public Bybit fallback.
 // Keep exchange clients, credentials and the server socket pool out of this module.
@@ -108,33 +108,51 @@ export function bybitSamples(body: unknown, pair: string, before: number, update
   return openSamples(body.result.list, "Bybit", pair, Math.min(before, updated ?? server, server));
 }
 
-// Bybit rounds the single-side reading to the contract's quantity step.
-// Checked against /v5/market/instruments-info (linear USDT, 2026-12-29).
-// Keep the unrounded two-sided total / 2 for all changes. Do not infer a
-// tolerance from trailing zeroes (a valid ETH value can look like an integer).
-const quantitySteps: Record<string, number> = {
-  BTC: 0.001,
-  ETH: 0.01,
-  SOL: 0.1,
-  XRP: 0.1,
-  DOGE: 1,
-  ADA: 1,
-  LINK: 0.1,
-  AVAX: 0.1,
-  SUI: 10,
-  DOT: 0.1,
-  LTC: 0.1,
-  BCH: 0.01,
-  XLM: 1,
-  UNI: 0.1,
-  AAVE: 0.01,
-  NEAR: 0.1,
-  TRX: 1,
-  ATOM: 0.1,
-};
+// Reviewed against Bybit V5 instruments-info and linear tickers on 2026-12-29.
+// Only Trading USDT linear perpetuals with matching identity, 1:1 denomination,
+// and an index within 2% of the catalog's Binance spot price. The step sets
+// the maximum rounding error between single and two-sided open interest.
+const contracts: [number, string][] = [
+  [0.0001, `YFI`],
+  [0.001, `BTC XAUT`],
+  [0.01, `AAVE APT BCH BNB COMP EGLD ETH GMX HYPE KSM ORDI QNT RPL SSV VANA`],
+  [
+    0.1,
+    `0G 1INCH AEVO AGLD ALGO APE AR ARB ATOM AVA AVAX AXS BARD BAT BICO C98 CAKE CELO CRV CYBER DOT
+DYDX DYM ENJ ENS ENSO ETC ETHFI FIL FLOW GRT ICP IMX INJ IO JTO KAVA LA LDO LINK LTC MANA
+MANTA MASK MET MINA NEAR NXPC OP PORTAL QTUM RENDER SNX SOL SOMI STRK STX SUSHI THETA TIA TNSR
+TREE TRUMP TWT UMA UNI USDC W WLD WOO XRP XTZ ZBT ZEN ZK ZKC ZRO`,
+  ],
+  [
+    1,
+    `2Z A ADA AERO ALT ANIME ANKR ARKM ASTER ASTR AVNT AXL BB BEL BERA BLUR BMT BREV CATI CFG CGPT
+CHZ COOKIE DOGE DOLO EIGEN ENA ERA F FET FF FIDA GALA GMT GPS HBAR HOLO HUMA ID JASMY JUP KAIA
+MAGIC ME MEGA MMT MON MORPHO MOVE NEWT ONDO OPG OPN PARTI PENDLE PEOPLE PLUME POL PROVE PYTH
+RED ROSE RVN S SAND SEI SXT TRX USD1 USDE VIRTUAL WAL WCT WIF WLFI XAI XLM XPL ZAMA ZKP ZRX`,
+  ],
+  [
+    10,
+    `ACH CHIP FOGO HAEDAL HMSTR HOME JST KMNO LINEA MEME NIGHT NOM NOT PENGU SENT SIGN SKY SPK SUI
+SUN USTC WAXP`,
+  ],
+  [100, `BOME`],
+];
+const quantitySteps = new Map<string, number>();
+for (const [step, symbols] of contracts)
+  for (const symbol of symbols.split(/\s+/)) quantitySteps.set(symbol, step);
+
+export function bybitContract(symbol: string) {
+  // Astar's ASTRUSDT perpetual exists independently of its spot listing.
+  // Never promote a perpetual to a spot quote or infer a multiplier.
+  return (
+    quantitySteps.has(symbol) && listed(symbol, "Binance") && (symbol === "ASTR" || listed(symbol, "Bybit"))
+  );
+}
+
 function consistentInterest(pair: string, total: number, single: number) {
-  const step = quantitySteps[pair.slice(0, -4)] ?? 0;
-  // A few large contracts also report truncation in the aggregate.
-  // Bound that discrepancy to a single part in 100 million of the total.
-  return Math.abs(2 * single - total) <= Math.max(step + Number.EPSILON * total * 4, total * 1e-8);
+  const step = quantitySteps.get(pair.slice(0, -4)) ?? 0;
+  // The two-sided total can be truncated to eight decimals before the
+  // single-sided value is rounded to a lot. BTC and YFI exhibit both at once.
+  const lotTolerance = step ? step + 1e-8 + Number.EPSILON * total * 4 : 0;
+  return Math.abs(2 * single - total) <= Math.max(lotTolerance, total * 1e-8);
 }

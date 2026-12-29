@@ -570,3 +570,90 @@ test("a slow regional open interest response cannot hold up a complete browser f
   await new Promise((r) => setImmediate(r));
   assert.equal(events.at(-1).context.oi?.source, "Bybit");
 });
+
+test("Bybit can truncate the two-sided total by one unit in the eighth decimal at a lot boundary", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const samples = [
+    ["BTC", "66043.94899999", "33021.975", "66043.94899998"],
+    ["YFI", "337.75529999", "168.8777", "337.75529998"],
+  ];
+  let total;
+  let single;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const data = bybit(new URL(path).searchParams.get("symbol"));
+    data.result.list[0].openInterest = total;
+    data.result.list[0].singleOpenInterest = single;
+    return response(data);
+  });
+  for (const [symbol, raw, side, conflicting] of samples) {
+    total = raw;
+    single = side;
+    const oi = await bybitInterest(symbol, new AbortController().signal);
+    assert.deepEqual(Object.values(oi.closedAt), [boundary, boundary, boundary], symbol);
+    assert.equal(oi.value, Number(raw) / 2);
+    total = conflicting;
+    const invalid = await bybitInterest(symbol, new AbortController().signal);
+    assert.ok(!invalid || Object.values(invalid.closedAt).every((c) => c === null), symbol);
+  }
+});
+
+test("ASTR uses reviewed Bybit perpetual interest without opening a nonexistent Bybit spot market", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.test");
+    const params = url.searchParams;
+    if (params.get("part") === "dominance") return response({ dominance: null });
+    if (params.get("part") === "oi")
+      return response({
+        symbol: "ASTR",
+        oi: {
+          source: "Gate",
+          contract: "ASTR_USDT",
+          closedAt: { 5: null, 15: null, 60: boundary },
+          change: { 5: null, 15: null, 60: 0.1 },
+        },
+      });
+    if (url.hostname === "api.bytick.com") {
+      calls.push([url.pathname, params.get("category"), params.get("symbol")]);
+      return response(bybit("ASTRUSDT"));
+    }
+    return response(candlesticks(Number(params.get("interval")), end, "ASTR"));
+  });
+  const states = [];
+  await signalFeed()("ASTR", "Binance", new AbortController().signal, (row) => states.push(row));
+  const data = states.at(-1);
+  assert.equal(data.spotSource, "Binance");
+  assert.equal(data.context.oi.source, "Bybit");
+  assert.equal(data.context.oi.contract, "ASTRUSDT");
+  assert.deepEqual(
+    data.bars.map((rows) => rows.length),
+    [119, 119, 119],
+  );
+  assert.deepEqual(Object.values(data.context.oi.closedAt), [boundary, boundary, boundary]);
+  assert.deepEqual(calls, [["/v5/market/open-interest", "linear", "ASTRUSDT"]]);
+});
+
+test("Bybit eligibility requires reviewed unscaled contracts and their exact identity", async (t) => {
+  t.mock.method(Date, "now", () => end);
+  const { bybitContract } = await import("../src/lib/interest.ts");
+  const { SYMBOLS, listed } = await import(market);
+  const valid = SYMBOLS.filter(bybitContract);
+  assert.equal(valid.length, 199);
+  assert.deepEqual(
+    valid.filter((s) => !listed(s, "Bybit")),
+    ["ASTR"],
+  );
+  const ids = [];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const name = new URL(path).searchParams.get("symbol");
+    ids.push(name);
+    return response(bybit(name === "ASTRUSDT" ? "ASTERUSDT" : name));
+  });
+  const signal = new AbortController().signal;
+  for (const symbol of ["SHIB", "PEPE", "LIT", "INVALID", "ASTRUSDT", "ASTR&limit=200", "ASTR"])
+    assert.equal(await bybitInterest(symbol, signal), null);
+  for (const symbol of ["WLD", "BNB", "ASTER"])
+    assert.equal((await bybitInterest(symbol, signal)).contract, symbol + "USDT");
+  assert.deepEqual(ids, ["ASTRUSDT", "WLDUSDT", "BNBUSDT", "ASTERUSDT"]);
+});

@@ -11,7 +11,7 @@ import {
   type Ticker,
 } from "./market.ts";
 import { bybitApiError, bybitResponseError, bybitRetryAt } from "./bybitAccess.ts";
-import { bybitSamples, directPairs, interestDigest } from "./interest.ts";
+import { bybitContract, bybitSamples, interestDigest } from "./interest.ts";
 export { bybitRetryAt } from "./bybitAccess.ts";
 
 // Bybit's documented, public V5 mainnet host. Ask from the viewer's browser
@@ -109,7 +109,7 @@ export async function bybitCandles(symbol: string, minutes: number, limit: numbe
 }
 
 export async function bybitInterest(symbol: string, signal: AbortSignal) {
-  if (!directPairs.has(symbol) || !listed(symbol, "Bybit")) return null;
+  if (!bybitContract(symbol)) return null;
   const pair = symbol + "USDT";
   const result = await read(
     "open-interest?category=linear&symbol=" + pair + "&intervalTime=5min&limit=30",
